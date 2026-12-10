@@ -136,14 +136,14 @@ async function submitAdjustment() {
   if ($('adjustmentSubmit').disabled) return;
   $('adjustmentSubmit').disabled = true;
   try {
-    await postAction('/api/adjustments',{sku:$('aSku').value,location_code:$('aLoc').value,direction:$('aDirection').value,qty:Number($('aQty').value),reference:$('aRef').value,reason_code:$('aReason').value,note:$('aNote').value},'adjustmentMsg');
+    await postAction('/api/adjustments',{sku:$('aSku').value,location_code:$('aLoc').value,lot_no:$('aLot').value.trim(),direction:$('aDirection').value,qty:Number($('aQty').value),reference:$('aRef').value,reason_code:$('aReason').value,note:$('aNote').value},'adjustmentMsg');
     await showAdjustmentHistory('ส่งคำขอปรับสต็อกแล้ว รออนุมัติ');
   } catch (e) { alert(e.message); } finally { $('adjustmentSubmit').disabled = false; }
 }
 
 async function openAdjustmentForm() {
   if ($('adjustmentSubmit').disabled) return;
-  ['aSku','aLoc','aQty','aRef','aNote','aReason'].forEach(id => $(id).value = '');
+  ['aSku','aLoc','aLot','aQty','aRef','aNote','aReason'].forEach(id => $(id).value = '');
   $('aDirection').value = 'IN';
   $('adjustmentMsg').textContent = '';
   $('adjustmentMsg').className = 'msg';
@@ -185,9 +185,9 @@ async function loadAdjustments(page = 1) {
 function renderAdjustmentPage() {
   const rows = adjustmentRows.map(x => {
     const can = me && ['ADMIN','SUPERVISOR'].includes(me.role) && x.status === 'PENDING';
-    return `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.location?.code)}</td><td>${badge(x.direction)}</td><td>${fmt(x.qty)}</td><td>${esc(x.reason_code || '-')}</td><td>${badge(x.status)}</td><td>${esc(x.requested_by || '-')}</td><td>${can ? `<button class="mini" onclick="adjAction('${esc(x.id)}','approve')">Approve</button> <button class="mini danger" onclick="adjAction('${esc(x.id)}','reject')">Reject</button>` : '-'}</td></tr>`;
+    return `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.location?.code)}</td><td>${esc(x.lot_no || "-")}</td><td>${badge(x.direction)}</td><td>${fmt(x.qty)}</td><td>${esc(x.reason_code || '-')}</td><td>${badge(x.status)}</td><td>${esc(x.requested_by || '-')}</td><td>${can ? `<button class="mini" onclick="adjAction('${esc(x.id)}','approve')">Approve</button> <button class="mini danger" onclick="adjAction('${esc(x.id)}','reject')">Reject</button>` : '-'}</td></tr>`;
   });
-  renderSearchTable('adjustmentTable', table(['วันที่','เอกสาร','SKU','Location','ประเภท','จำนวน','เหตุผล','สถานะ','ผู้ขอ','ดำเนินการ'], rows), {page: adjustmentPage, pageSize: adjustmentPageSize, onPage: page => { adjustmentPage = page; }});
+  renderSearchTable('adjustmentTable', table(['วันที่','เอกสาร','SKU','Location','Lot','ประเภท','จำนวน','เหตุผล','สถานะ','ผู้ขอ','ดำเนินการ'], rows), {page: adjustmentPage, pageSize: adjustmentPageSize, onPage: page => { adjustmentPage = page; }});
 }
 
 function changeAdjustmentPage(direction) {
@@ -506,21 +506,22 @@ function showIssueHistory(message = '') {
   $('issueHistoryMsg').textContent = message;
   return loadIssueHistory();
 }
-let countInventory = [], countLocations = [], countProducts = [], countLoading = false, countSaving = false, countLoadId = 0;
+let countLots = [], countInventory = [], countLocations = [], countProducts = [], countLoading = false, countSaving = false, countLoadId = 0;
 
 async function loadCountInventory() {
   const loadId = ++countLoadId;
   countLoading = true;
   updateCountPreview();
   try {
-    const [inventory, locations, products] = await Promise.all([api('/api/inventory'), api('/api/locations'), api('/api/products')]);
+    const [inventory, locations, products, lots] = await Promise.all([api('/api/inventory'), api('/api/locations'), api('/api/products'), api('/api/inventory-lots?include_empty=true')]);
     if (loadId !== countLoadId) return;
+    countLots = lots || [];
     countInventory = inventory || [];
     countLocations = locations || [];
     countProducts = products || [];
   } catch (e) {
     if (loadId !== countLoadId) return;
-    countInventory = []; countLocations = []; countProducts = [];
+    countLots = []; countInventory = []; countLocations = []; countProducts = [];
     $('stockCountMsg').className = 'msg error';
     $('stockCountMsg').textContent = 'โหลดข้อมูลตรวจนับไม่สำเร็จ: ' + e.message;
   }
@@ -550,6 +551,14 @@ function renderCountProducts() {
   const selected = $('cSku').value, products = countProductOptions();
   $('cSku').innerHTML = '<option value="">เลือกสินค้า</option>' + products.map(x => `<option value="${esc(x.sku)}">${esc(x.sku)} - ${esc(x.name)}</option>`).join('');
   $('cSku').value = products.some(x => x.sku === selected) ? selected : products.length === 1 ? products[0].sku : '';
+  renderCountLots();
+}
+
+function renderCountLots() {
+  const product = countProducts.find(x => x.sku === $('cSku').value);
+  const location = countLocations.find(x => x.code === $('cLoc').value);
+  const lots = countLots.filter(x => x.product_id === product?.id && x.location_id === location?.id);
+  $('cLot').innerHTML = '<option value="">ยอดรวมทุก Lot (หากยอดต่าง ให้เลือก Lot)</option>' + lots.map(x => `<option value="${esc(x.lot_no)}">${esc(x.lot_no)} — ${fmt(x.qty)}</option>`).join('');
   resetCountQuantity();
 }
 
@@ -563,13 +572,15 @@ function countSelection() {
   const location = countLocations.find(x => x.code === $('cLoc').value);
   if (!product || !location) return null;
   const stock = countInventory.find(x => x.product_id === product.id && x.location_id === location.id);
-  return {product, location, qty: Number(stock?.qty || 0)};
+  const lot = countLots.find(x => x.product_id === product.id && x.location_id === location.id && x.lot_no === $('cLot').value);
+  return {product, location, qty: Number(($('cLot').value ? lot?.qty : stock?.qty) || 0)};
 }
 
 function updateCountPreview() {
   const selection = countSelection(), raw = $('cQty').value, qty = Number(raw);
   const busy = countLoading || countSaving;
   $('cMode').disabled = busy;
+  $('cLot').disabled = busy || !selection;
   $('cLoc').disabled = busy || $('cLoc').options.length <= 1;
   $('cSku').disabled = busy || !countProductOptions().length;
   $('cQty').disabled = busy || !selection;
@@ -591,7 +602,7 @@ async function submitStockCount() {
   countSaving = true;
   updateCountPreview();
   try {
-    const result = await postAction('/api/stock-count', {sku:selection.product.sku, location_code:selection.location.code, counted_qty:qty, reference:$('cRef').value.trim(), reason_code:$('cReason').value.trim()}, 'stockCountMsg');
+    const result = await postAction('/api/stock-count', {sku:selection.product.sku, location_code:selection.location.code, counted_qty:qty, lot_no:$('cLot').value, reference:$('cRef').value.trim(), reason_code:$('cReason').value.trim()}, 'stockCountMsg');
     await showCountHistory(result.data?.status === 'PENDING_APPROVAL' ? 'บันทึกผลตรวจนับแล้ว รออนุมัติปรับยอด' : 'บันทึกผลตรวจนับแล้ว ยอดตรงกับระบบ');
     $('cRef').value = '';
   } catch (e) { alert('ไม่สามารถบันทึกผลตรวจนับได้: ' + e.message); }
@@ -601,7 +612,7 @@ async function submitStockCount() {
 async function openCountForm() {
   if (countSaving) return;
   $('cMode').value = 'inventory';
-  ['cLoc','cSku','cQty','cRef'].forEach(id => $(id).value = '');
+  ['cLoc','cSku','cLot','cQty','cRef'].forEach(id => $(id).value = '');
   $('cReason').value = 'CNT';
   $('stockCountMsg').textContent = '';
   $('stockCountMsg').className = 'msg';
@@ -641,7 +652,7 @@ async function loadStockCounts() {
 }
 
 function renderCountHistory() {
-  renderSearchTable('stockCountTable', table(['วันที่นับ','เอกสาร','SKU','สินค้า','Location','ยอดในระบบ','นับได้จริง','ผลต่าง','สถานะ','ผู้ตรวจนับ'], countHistoryRows.map(x => `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.product?.name)}</td><td>${esc(x.location?.code)}</td><td>${fmt(x.system_qty)}</td><td>${fmt(x.counted_qty)}</td><td>${fmt(x.difference)}</td><td>${badge(x.status)}</td><td>${esc(x.created_by)}</td></tr>`)), {page: countHistoryPage, pageSize: countHistoryPageSize, onPage: page => { countHistoryPage = page; }});
+  renderSearchTable('stockCountTable', table(['วันที่นับ','เอกสาร','SKU','สินค้า','Location','Lot','ยอดในระบบ','นับได้จริง','ผลต่าง','สถานะ','ผู้ตรวจนับ'], countHistoryRows.map(x => `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.product?.name)}</td><td>${esc(x.location?.code)}</td><td>${esc(x.lot_no || "-")}</td><td>${fmt(x.system_qty)}</td><td>${fmt(x.counted_qty)}</td><td>${fmt(x.difference)}</td><td>${badge(x.status)}</td><td>${esc(x.created_by)}</td></tr>`)), {page: countHistoryPage, pageSize: countHistoryPageSize, onPage: page => { countHistoryPage = page; }});
 }
 
 function changeCountHistoryPage(direction) {

@@ -1,0 +1,111 @@
+package handlers
+
+import (
+	"easywms-demo-v3/internal/models"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// Validate the whole file before writing; database failures roll back every row.
+func (h Handler) ImportProductsCSV(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20)
+	f, _, err := c.Request.FormFile("file")
+	if c.Request.MultipartForm != nil {
+		defer c.Request.MultipartForm.RemoveAll()
+	}
+	if err != nil {
+		c.JSON(400, gin.H{"error": "CSV file is required (maximum 5 MiB)"})
+		return
+	}
+	defer f.Close()
+	rows, err := readProductsCSV(f)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		for _, p := range rows {
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "sku"}}, DoUpdates: clause.AssignmentColumns([]string{"name", "barcode", "unit", "category_code", "storage_type", "min_stock", "updated_at"})}).Create(&p).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "import failed; no products were changed"})
+		return
+	}
+	c.JSON(200, gin.H{"message": "import completed", "rows": len(rows)})
+}
+
+func readProductsCSV(input io.Reader) ([]models.Product, error) {
+	r := csv.NewReader(input)
+	header, err := r.Read()
+	if err != nil {
+		return nil, errors.New("invalid CSV header")
+	}
+	indexes := map[string]int{}
+	for i, value := range header {
+		key := strings.TrimSpace(strings.TrimPrefix(value, "\ufeff"))
+		if _, duplicate := indexes[key]; duplicate {
+			return nil, fmt.Errorf("duplicate CSV column: %s", key)
+		}
+		indexes[key] = i
+	}
+	for _, key := range []string{"sku", "name"} {
+		if _, ok := indexes[key]; !ok {
+			return nil, fmt.Errorf("required CSV column: %s", key)
+		}
+	}
+	rows := []models.Product{}
+	seen := map[string]bool{}
+	for line := 2; ; line++ {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("CSV row %d: invalid column count or quoting", line)
+		}
+		if len(rows) >= 10000 {
+			return nil, errors.New("CSV supports at most 10000 products")
+		}
+		get := func(key string) string {
+			if i, ok := indexes[key]; ok {
+				return strings.TrimSpace(rec[i])
+			}
+			return ""
+		}
+		p := models.Product{SKU: get("sku"), Name: get("name"), Barcode: get("barcode"), Unit: get("unit"), CategoryCode: get("category_code"), StorageType: get("storage_type")}
+		if p.SKU == "" || p.Name == "" {
+			return nil, fmt.Errorf("CSV row %d: sku and name are required", line)
+		}
+		if seen[p.SKU] {
+			return nil, fmt.Errorf("CSV row %d: duplicate SKU %s", line, p.SKU)
+		}
+		seen[p.SKU] = true
+		if raw := get("min_stock"); raw != "" {
+			p.MinStock, err = strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsNaN(p.MinStock) || math.IsInf(p.MinStock, 0) || p.MinStock < 0 {
+				return nil, fmt.Errorf("CSV row %d: min_stock must be a finite number >= 0", line)
+			}
+		}
+		if p.Unit == "" {
+			p.Unit = "PCS"
+		}
+		rows = append(rows, p)
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("CSV contains no products")
+	}
+	return rows, nil
+}

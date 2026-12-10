@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
-	"io"
 
 	"strconv"
 	"strings"
@@ -114,6 +113,10 @@ func (h Handler) bindCreate(c *gin.Context, v any) bool {
 	return true
 }
 func (h Handler) create(c *gin.Context, v any) {
+	if err := h.validateMaster(v); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
 	if err := h.DB.Create(v).Error; err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -338,26 +341,8 @@ func (h Handler) DeleteMaster(c *gin.Context) {
 			}
 		}
 	case "employees":
-		var row models.Employee
-		record, code = &row, "employee"
-		if err = h.DB.First(&row, "id = ?", id).Error; err == nil {
-			if row.Username == "admin" {
-				c.JSON(400, gin.H{"error": "cannot delete the demo admin account"})
-				return
-			}
-			var count int64
-			h.DB.Model(&models.StockMovement{}).Where("created_by = ?", row.Username).Count(&count)
-			if count == 0 {
-				h.DB.Model(&models.StockCount{}).Where("created_by = ?", row.Username).Count(&count)
-			}
-			if count == 0 {
-				h.DB.Model(&models.Adjustment{}).Where("requested_by = ? OR approved_by = ?", row.Username, row.Username).Count(&count)
-			}
-			if count > 0 {
-				c.JSON(400, gin.H{"error": "cannot delete employee because the account is used in audit history"})
-				return
-			}
-		}
+		h.deleteEmployee(c, id)
+		return
 	case "suppliers":
 		var row models.Supplier
 		record, code = &row, "supplier"
@@ -480,7 +465,14 @@ func (h Handler) ListInventory(c *gin.Context) {
 }
 func (h Handler) ListLotInventory(c *gin.Context) {
 	var r []models.InventoryLot
-	h.DB.Preload("Product").Preload("Location").Where("qty > 0").Order("updated_at desc").Find(&r)
+	query := h.DB.Preload("Product").Preload("Location")
+	if c.Query("include_empty") != "true" {
+		query = query.Where("qty > 0")
+	}
+	if err := query.Order("updated_at desc").Find(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load lots"})
+		return
+	}
 	c.JSON(200, r)
 }
 func (h Handler) ListMovements(c *gin.Context) {
@@ -602,75 +594,6 @@ func (h Handler) ExportProductsCSV(c *gin.Context) {
 	}
 	w.Flush()
 }
-func (h Handler) ImportProductsCSV(c *gin.Context) {
-	f, _, err := c.Request.FormFile("file")
-	if err != nil {
-		c.JSON(400, gin.H{"error": "file is required"})
-		return
-	}
-	defer f.Close()
-	r := csv.NewReader(f)
-	header, err := r.Read()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid csv"})
-		return
-	}
-	for i := range header {
-		header[i] = strings.TrimPrefix(strings.TrimSpace(header[i]), "\ufeff")
-	}
-	idx := map[string]int{}
-	for i, v := range header {
-		idx[v] = i
-	}
-	count := 0
-	for {
-		rec, err := r.Read()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
-		get := func(k string) string {
-			if n, ok := idx[k]; ok && n < len(rec) {
-				return strings.TrimSpace(rec[n])
-			}
-			return ""
-		}
-		sku := get("sku")
-		if sku == "" {
-			continue
-		}
-		min, _ := strconv.ParseFloat(get("min_stock"), 64)
-		var p models.Product
-		err = h.DB.Where("sku=?", sku).First(&p).Error
-		if err == gorm.ErrRecordNotFound {
-			p = models.Product{ID: uuid.New(), SKU: sku}
-		}
-		p.Name = get("name")
-		p.Barcode = get("barcode")
-		p.Unit = get("unit")
-		if p.Unit == "" {
-			p.Unit = "PCS"
-		}
-		p.CategoryCode = get("category_code")
-		p.StorageType = get("storage_type")
-		p.MinStock = min
-		if err == gorm.ErrRecordNotFound {
-			err = h.DB.Create(&p).Error
-		} else {
-			err = h.DB.Save(&p).Error
-		}
-		if err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
-		count++
-	}
-	c.JSON(200, gin.H{"message": "import completed", "rows": count})
-}
-
 func (h Handler) ProductLabel(c *gin.Context) {
 	sku := c.Param("sku")
 	var p models.Product

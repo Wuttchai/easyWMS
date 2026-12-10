@@ -30,6 +30,7 @@ type TransferRequest struct {
 }
 
 type StockCountRequest struct {
+	LotNo        string  `json:"lot_no"`
 	SKU          string  `json:"sku" binding:"required"`
 	LocationCode string  `json:"location_code" binding:"required"`
 	CountedQty   float64 `json:"counted_qty" binding:"gte=0"`
@@ -39,6 +40,7 @@ type StockCountRequest struct {
 }
 
 type AdjustmentRequest struct {
+	LotNo        string  `json:"lot_no"`
 	SKU          string  `json:"sku" binding:"required"`
 	LocationCode string  `json:"location_code" binding:"required"`
 	Qty          float64 `json:"qty" binding:"required,gt=0"`

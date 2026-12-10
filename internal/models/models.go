@@ -141,6 +141,7 @@ type StockMovement struct {
 	Location     Location  `json:"location"`
 }
 type StockCount struct {
+	LotNo        string     `json:"lot_no"`
 	ID           uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
 	DocumentNo   string     `gorm:"uniqueIndex;not null" json:"document_no"`
 	ProductID    uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`
@@ -156,6 +157,7 @@ type StockCount struct {
 	Location     Location   `json:"location"`
 }
 type Adjustment struct {
+	LotNo       string     `json:"lot_no"`
 	ID          uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
 	DocumentNo  string     `gorm:"uniqueIndex;not null" json:"document_no"`
 	ProductID   uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`

@@ -1,0 +1,32 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: easywms_test
+          POSTGRES_PASSWORD: integration_only
+          POSTGRES_DB: easywms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U easywms_test -d easywms_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_DSN: host=localhost port=5432 user=easywms_test password=integration_only dbname=easywms_test sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: go test -race ./... -count=1 -v
+      - run: go vet ./...
+      - run: node --test tests/*.test.cjs

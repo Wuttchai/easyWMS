@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: easywms
       POSTGRES_PASSWORD: easywms123
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - easywms_pg:/var/lib/postgresql/data
 

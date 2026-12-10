@@ -4,11 +4,22 @@ import (
 	"easywms-demo-v3/internal/handlers"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 func Register(r *gin.Engine, h handlers.Handler) {
+	r.Use(func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "same-origin")
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.Header("Cache-Control", "no-store")
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 6<<20)
+		}
+		c.Next()
+	})
 	// Revalidate UI assets so HTML and JavaScript stay in sync after updates.
 	r.Use(func(c *gin.Context) {
 		if c.Request.Method == http.MethodGet && !strings.HasPrefix(c.Request.URL.Path, "/api/") {
@@ -16,7 +27,9 @@ func Register(r *gin.Engine, h handlers.Handler) {
 		}
 		c.Next()
 	})
-	r.POST("/api/login", h.Login)
+	r.POST("/api/login", loginLimit(10, time.Minute), h.Login)
+	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
+	r.GET("/readyz", ready(h))
 
 	api := r.Group("/api", h.Auth())
 	{
@@ -26,6 +39,7 @@ func Register(r *gin.Engine, h handlers.Handler) {
 		api.GET("/products/export", h.ExportProductsCSV)
 		api.POST("/products/import", handlers.RequireRoles("ADMIN", "SUPERVISOR"), h.ImportProductsCSV)
 		api.GET("/products/:sku/label", h.ProductLabel)
+		api.GET("/products/:sku/barcode", h.ProductBarcode)
 		api.GET("/warehouses", h.ListWarehouses)
 		api.POST("/warehouses", handlers.RequireRoles("ADMIN"), h.CreateWarehouse)
 		api.GET("/zones", h.ListZones)
