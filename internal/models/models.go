@@ -13,17 +13,26 @@ func ensureID(id *uuid.UUID) {
 }
 
 type Product struct {
-	ID           uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	SKU          string    `gorm:"uniqueIndex;not null" json:"sku"`
-	Name         string    `gorm:"not null" json:"name"`
-	Barcode      string    `gorm:"index" json:"barcode"`
-	Unit         string    `gorm:"not null;default:PCS" json:"unit"`
-	CategoryCode string    `gorm:"index" json:"category_code"`
-	StorageType  string    `gorm:"index" json:"storage_type"`
-	MinStock     float64   `gorm:"not null;default:0" json:"min_stock"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ReceiveUnits []ProductReceiveUnit `gorm:"constraint:OnDelete:CASCADE" json:"receive_units,omitempty"`
+	ID           uuid.UUID            `gorm:"type:uuid;primaryKey" json:"id"`
+	SKU          string               `gorm:"uniqueIndex;not null" json:"sku"`
+	Name         string               `gorm:"not null" json:"name"`
+	Barcode      string               `gorm:"index" json:"barcode"`
+	Unit         string               `gorm:"not null;default:PCS" json:"unit"`
+	CategoryCode string               `gorm:"index" json:"category_code"`
+	StorageType  string               `gorm:"index" json:"storage_type"`
+	MinStock     float64              `gorm:"not null;default:0" json:"min_stock"`
+	CreatedAt    time.Time            `json:"created_at"`
+	UpdatedAt    time.Time            `json:"updated_at"`
 }
+type ProductReceiveUnit struct {
+	ProductID uuid.UUID `gorm:"type:uuid;primaryKey" json:"-"`
+	UnitCode  string    `gorm:"primaryKey" json:"code"`
+	BaseUnit  string    `gorm:"not null" json:"base_unit"`
+	Factor    float64   `gorm:"not null;check:factor > 0" json:"factor"`
+	Unit      Unit      `gorm:"foreignKey:UnitCode;references:Code;constraint:OnDelete:RESTRICT" json:"-"`
+}
+
 type Warehouse struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
 	Code      string    `gorm:"uniqueIndex;not null" json:"code"`
@@ -69,15 +78,16 @@ type Customer struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 type Employee struct {
-	ID           uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	Code         string    `gorm:"uniqueIndex;not null" json:"code"`
-	Name         string    `gorm:"not null" json:"name"`
-	Username     string    `gorm:"uniqueIndex;not null" json:"username"`
-	PasswordHash string    `json:"-"`
-	Role         string    `gorm:"not null" json:"role"`
-	Email        string    `json:"email"`
-	Active       bool      `gorm:"not null;default:true" json:"active"`
-	CreatedAt    time.Time `json:"created_at"`
+	SessionVersion int       `json:"-" gorm:"not null;default:0"`
+	ID             uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
+	Code           string    `gorm:"uniqueIndex;not null" json:"code"`
+	Name           string    `gorm:"not null" json:"name"`
+	Username       string    `gorm:"uniqueIndex;not null" json:"username"`
+	PasswordHash   string    `json:"-"`
+	Role           string    `gorm:"not null" json:"role"`
+	Email          string    `json:"email"`
+	Active         bool      `gorm:"not null;default:true" json:"active"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 type ProductCategory struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
@@ -121,29 +131,42 @@ type InventoryLot struct {
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
 type StockMovement struct {
-	SupplierCode string    `json:"supplier_code"`
-	SupplierName string    `json:"supplier_name"`
-	IssuePurpose string    `json:"issue_purpose"`
-	CustomerCode string    `json:"customer_code"`
-	CustomerName string    `json:"customer_name"`
-	ID           uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	ProductID    uuid.UUID `gorm:"type:uuid;index" json:"product_id"`
-	LocationID   uuid.UUID `gorm:"type:uuid;index" json:"location_id"`
-	Type         string    `gorm:"not null" json:"type"`
-	Qty          float64   `gorm:"not null" json:"qty"`
-	LotNo        string    `json:"lot_no"`
-	Reference    string    `json:"reference"`
-	ReasonCode   string    `json:"reason_code"`
-	Note         string    `json:"note"`
-	CreatedBy    string    `json:"created_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	Product      Product   `json:"product"`
-	Location     Location  `json:"location"`
+	DocumentID   string     `gorm:"index" json:"document_id,omitempty"`
+	ReversedBy   string     `json:"reversed_by,omitempty"`
+	ReceiveUnit  string     `json:"receive_unit,omitempty"`
+	ReceiveQty   float64    `json:"receive_qty,omitempty"`
+	UnitFactor   float64    `json:"unit_factor,omitempty"`
+	BaseUnit     string     `json:"base_unit,omitempty"`
+	ReceiptID    string     `gorm:"index" json:"receipt_id,omitempty"`
+	ReceiptLine  int        `json:"receipt_line,omitempty"`
+	MfgDate      *time.Time `json:"mfg_date,omitempty"`
+	ExpDate      *time.Time `json:"exp_date,omitempty"`
+	SupplierCode string     `json:"supplier_code"`
+	SupplierName string     `json:"supplier_name"`
+	IssuePurpose string     `json:"issue_purpose"`
+	CustomerCode string     `json:"customer_code"`
+	CustomerName string     `json:"customer_name"`
+	ID           uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
+	ProductID    uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`
+	LocationID   uuid.UUID  `gorm:"type:uuid;index" json:"location_id"`
+	Type         string     `gorm:"not null" json:"type"`
+	Qty          float64    `gorm:"not null" json:"qty"`
+	LotNo        string     `json:"lot_no"`
+	Reference    string     `json:"reference"`
+	ReasonCode   string     `json:"reason_code"`
+	Note         string     `json:"note"`
+	CreatedBy    string     `json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
+	Product      Product    `json:"product"`
+	Location     Location   `json:"location"`
 }
 type StockCount struct {
 	LotNo        string     `json:"lot_no"`
 	ID           uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
-	DocumentNo   string     `gorm:"uniqueIndex;not null" json:"document_no"`
+	DocumentNo   string     `gorm:"uniqueIndex:ux_count_document_line;not null" json:"document_no"`
+	LineNo       int        `gorm:"uniqueIndex:ux_count_document_line;not null;default:1" json:"line_no"`
+	ReasonCode   string     `json:"reason_code"`
+	Unit         string     `json:"unit"`
 	ProductID    uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`
 	LocationID   uuid.UUID  `gorm:"type:uuid;index" json:"location_id"`
 	SystemQty    float64    `json:"system_qty"`

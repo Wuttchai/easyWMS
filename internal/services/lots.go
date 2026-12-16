@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"math"
+	"sort"
 )
 
 func validQuantity(q float64) bool { return !math.IsNaN(q) && !math.IsInf(q, 0) && q > 0 }
@@ -16,6 +17,21 @@ func validQuantity(q float64) bool { return !math.IsNaN(q) && !math.IsInf(q, 0) 
 func lockProduct(tx *gorm.DB, id uuid.UUID) error {
 	var product models.Product
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, "id=?", id).Error
+}
+
+func lockProducts(tx *gorm.DB, products map[string]uuid.UUID) error {
+	// Multi-item stock operations must acquire overlapping locks in the same order.
+	keys := make([]string, 0, len(products))
+	for key := range products {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := lockProduct(tx, products[key]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func untrackedStock(tx *gorm.DB, inv *models.Inventory) (float64, error) {
@@ -30,17 +46,21 @@ func untrackedStock(tx *gorm.DB, inv *models.Inventory) (float64, error) {
 }
 
 // Transfer named lots in expiry order, followed by stock without a lot.
-func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, reason, user string) error {
+func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, reason, user, documentID string) error {
 	var lots []models.InventoryLot
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("product_id=? AND location_id=? AND qty>0", pid, from).Order("exp_date ASC NULLS LAST, lot_no ASC").Find(&lots).Error; err != nil {
 		return err
 	}
 	remaining := qty
-	writeMovement := func(amount float64, lot string) error {
+	writeMovement := func(amount float64, lot string, dates *models.InventoryLot) error {
 		for _, m := range []models.StockMovement{
 			{ID: uuid.New(), ProductID: pid, LocationID: from, Type: "TRANSFER_OUT", Qty: amount, LotNo: lot, Reference: reference, ReasonCode: reason, CreatedBy: user},
 			{ID: uuid.New(), ProductID: pid, LocationID: to, Type: "TRANSFER_IN", Qty: amount, LotNo: lot, Reference: reference, ReasonCode: reason, CreatedBy: user},
 		} {
+			m.DocumentID = documentID
+			if dates != nil {
+				m.MfgDate, m.ExpDate = dates.MfgDate, dates.ExpDate
+			}
 			var location models.Location
 			other := to
 			prefix := "To "
@@ -83,13 +103,13 @@ func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, 
 		if err := tx.Save(&lot).Error; err != nil {
 			return err
 		}
-		if err := writeMovement(amount, lot.LotNo); err != nil {
+		if err := writeMovement(amount, lot.LotNo, &lot); err != nil {
 			return err
 		}
 		remaining -= amount
 	}
 	if remaining > 0 {
-		return writeMovement(remaining, "")
+		return writeMovement(remaining, "", nil)
 	}
 	return nil
 }

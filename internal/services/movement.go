@@ -57,6 +57,33 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 		if err := lockProduct(tx, p.ID); err != nil {
 			return err
 		}
+		var receiveQty float64
+		var baseUnit string
+		if typ == "IN" {
+			baseUnit, receiveQty = p.Unit, req.Qty
+			if req.receiveUnit == "" {
+				req.receiveUnit = baseUnit
+			}
+			if req.receiveUnit == baseUnit {
+				if req.unitFactor != 0 && req.unitFactor != 1 {
+					return errors.New("base unit conversion factor must be 1")
+				}
+				req.unitFactor = 1
+			} else {
+				var unit models.ProductReceiveUnit
+				if err := tx.Where("product_id = ? AND unit_code = ? AND base_unit = ?", p.ID, req.receiveUnit, baseUnit).First(&unit).Error; err != nil {
+					return errors.New("หน่วยรับไม่ตรงกับสินค้า กรุณาเปิดใบรับใหม่")
+				}
+				if req.unitFactor != 0 && req.unitFactor != unit.Factor {
+					return errors.New("อัตราแปลงเปลี่ยนแล้ว กรุณาเปิดใบรับใหม่")
+				}
+				req.unitFactor = unit.Factor
+				if !validQuantity(req.unitFactor) || !validQuantity(receiveQty*req.unitFactor) {
+					return errors.New("invalid receive unit conversion factor")
+				}
+				req.Qty = receiveQty * req.unitFactor
+			}
+		}
 		inv, err := getInventoryForUpdate(tx, p.ID, l.ID)
 		if err != nil {
 			return err
@@ -88,6 +115,7 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 				if lot.Qty < req.Qty {
 					return errors.New("insufficient lot stock")
 				}
+				req.MfgDate, req.ExpDate = lot.MfgDate, lot.ExpDate
 				lot.Qty -= req.Qty
 			} else {
 				if lot.Qty > 0 && (!datesEqual(lot.MfgDate, req.MfgDate) || !datesEqual(lot.ExpDate, req.ExpDate)) {
@@ -101,6 +129,13 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 				return err
 			}
 		}
-		return tx.Create(&models.StockMovement{ID: uuid.New(), ProductID: p.ID, LocationID: l.ID, Type: typ, Qty: req.Qty, LotNo: req.LotNo, Reference: req.Reference, ReasonCode: req.ReasonCode, Note: req.Note, CreatedBy: req.CreatedBy, IssuePurpose: req.IssuePurpose, CustomerCode: customer.Code, CustomerName: customer.Name, SupplierCode: supplier.Code, SupplierName: supplier.Name}).Error
+		if typ == "IN" && req.receiptID == "" {
+			req.receiptID = uuid.NewString()
+			req.receiptLine = 1
+		}
+		return tx.Create(&models.StockMovement{
+			DocumentID: req.documentID, ReceiveUnit: req.receiveUnit, ReceiveQty: receiveQty, UnitFactor: req.unitFactor, BaseUnit: baseUnit,
+			ReceiptID: req.receiptID, ReceiptLine: req.receiptLine, MfgDate: req.MfgDate, ExpDate: req.ExpDate,
+			ID: uuid.New(), ProductID: p.ID, LocationID: l.ID, Type: typ, Qty: req.Qty, LotNo: req.LotNo, Reference: req.Reference, ReasonCode: req.ReasonCode, Note: req.Note, CreatedBy: req.CreatedBy, IssuePurpose: req.IssuePurpose, CustomerCode: customer.Code, CustomerName: customer.Name, SupplierCode: supplier.Code, SupplierName: supplier.Name}).Error
 	})
 }

@@ -10,10 +10,14 @@ import (
 )
 
 func findProductLocation(tx *gorm.DB, sku, locationCode string) (models.Product, models.Location, error) {
-	var p models.Product
-	if err := tx.Where("sku = ? OR barcode = ?", sku, sku).First(&p).Error; err != nil {
-		return p, models.Location{}, errors.New("product not found")
+	var matches []models.Product
+	if sku == "" || tx.Where("sku = ? OR barcode = ?", sku, sku).Limit(2).Find(&matches).Error != nil || len(matches) == 0 {
+		return models.Product{}, models.Location{}, errors.New("product not found")
 	}
+	if len(matches) != 1 {
+		return models.Product{}, models.Location{}, errors.New("รหัสสินค้าหรือบาร์โค้ดซ้ำ กรุณาตรวจสอบ Product Master")
+	}
+	p := matches[0]
 	var l models.Location
 	if err := tx.Where("code = ?", locationCode).First(&l).Error; err != nil {
 		return p, l, errors.New("location not found")

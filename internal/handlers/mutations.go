@@ -62,6 +62,8 @@ func (h Handler) Mutation(action string) gin.HandlerFunc {
 			switch action {
 			case "receive":
 				handler.Receive(inner)
+			case "reverse":
+				handler.Reverse(inner)
 			case "issue":
 				handler.Issue(inner)
 			case "transfer":
@@ -81,6 +83,9 @@ func (h Handler) Mutation(action string) gin.HandlerFunc {
 			receipt.Body = recorder.Body.String()
 			if receipt.Status >= 400 {
 				return rejected
+			}
+			if err := audit(tx, c, action, c.Request.URL.Path, receipt.Body); err != nil {
+				return err
 			}
 			return tx.Create(&receipt).Error
 		})

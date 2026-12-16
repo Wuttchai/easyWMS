@@ -19,6 +19,9 @@ import (
 )
 
 func main() {
+	if err := config.LoadDotEnv(".env"); err != nil {
+		log.Fatal(err)
+	}
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)
@@ -39,7 +42,7 @@ func main() {
 	}
 	h := handlers.Handler{DB: db, JWTSecret: cfg.JWTSecret}
 	routes.Register(r, h)
-	log.Printf("EasyWMS Demo V3 running at http://localhost:%s", cfg.AppPort)
+	log.Printf("EasyWMS 1.0 running at http://localhost:%s", cfg.AppPort)
 	server := &http.Server{Addr: net.JoinHostPort(cfg.AppHost, cfg.AppPort), Handler: r, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

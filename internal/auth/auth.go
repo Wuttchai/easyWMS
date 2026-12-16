@@ -15,6 +15,7 @@ import (
 )
 
 type Claims struct {
+	Version  int    `json:"version,omitempty"`
 	UserID   string `json:"uid"`
 	Username string `json:"username"`
 	Role     string `json:"role"`

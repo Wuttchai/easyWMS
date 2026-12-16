@@ -3,8 +3,51 @@ package services
 import (
 	"easywms-demo-v3/internal/models"
 	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+func TransferDocument(db *gorm.DB, req TransferDocumentRequest) (string, error) {
+	if len(req.Items) == 0 {
+		return "", errors.New("at least one transfer item is required")
+	}
+	reference := strings.TrimSpace(req.Reference)
+	if reference == "" {
+		var err error
+		reference, err = documentNumber(db, "TRF")
+		if err != nil {
+			return "", err
+		}
+	}
+	documentID := uuid.NewString()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		products := make(map[string]uuid.UUID)
+		for index, item := range req.Items {
+			product, _, err := findProductLocation(tx, item.SKU, item.FromLocation)
+			if err != nil {
+				return fmt.Errorf("item %d (%s): %w", index+1, item.SKU, err)
+			}
+			products[product.ID.String()] = product.ID
+		}
+		if err := lockProducts(tx, products); err != nil {
+			return err
+		}
+		for index, item := range req.Items {
+			err := TransferStock(tx, TransferRequest{
+				documentID: documentID, SKU: item.SKU, FromLocation: item.FromLocation, ToLocation: item.ToLocation, Qty: item.Qty,
+				Reference: reference, ReasonCode: req.ReasonCode, Note: req.Note, CreatedBy: req.CreatedBy,
+			})
+			if err != nil {
+				return fmt.Errorf("item %d (%s): %w", index+1, item.SKU, err)
+			}
+		}
+		return nil
+	})
+	return reference, err
+}
 
 func TransferStock(db *gorm.DB, req TransferRequest) error {
 	if !validQuantity(req.Qty) {
@@ -42,7 +85,7 @@ func TransferStock(db *gorm.DB, req TransferRequest) error {
 		if _, err := untrackedStock(tx, b); err != nil {
 			return err
 		}
-		if err := transferLots(tx, p.ID, from.ID, to.ID, req.Qty, req.Reference, req.ReasonCode, req.CreatedBy); err != nil {
+		if err := transferLots(tx, p.ID, from.ID, to.ID, req.Qty, req.Reference, req.ReasonCode, req.CreatedBy, req.documentID); err != nil {
 			return err
 		}
 		a.Qty -= req.Qty

@@ -1,5 +1,5 @@
 const masterDefs={
- products:{title:'Product Master',sub:'สินค้า, Barcode, Category, Storage Type',url:'products',fields:[['sku','SKU'],['name','Product Name'],['barcode','Barcode'],['unit','Unit'],['category_code','Category'],['storage_type','Storage Type'],['min_stock','Min Stock','number']],headers:['SKU','Name','Barcode','Unit','Category','Storage','Min','Label','Action'],row:x=>[x.sku,x.name,x.barcode||'-',x.unit,x.category_code||'-',x.storage_type||'-',fmt(x.min_stock),{action:'print',sku:x.sku},masterDeleteButton(x)]},
+ products:{title:'Product Master',sub:'สินค้าและหน่วยรับสินค้า',url:'products',fields:[['sku','SKU'],['name','Product Name'],['barcode','Barcode'],['unit','Unit'],['category_code','Category'],['storage_type','Storage Type'],['min_stock','Min Stock','number']],headers:['SKU','Name','Barcode','หน่วยหลัก','หน่วยรับ','Category','Storage','Min','Label','Action'],row:x=>[x.sku,x.name,x.barcode||'-',x.unit,{action:'units',product:x},x.category_code||'-',x.storage_type||'-',fmt(x.min_stock),{action:'print',sku:x.sku},masterDeleteButton(x)]},
  warehouses:{title:'Warehouse Master',sub:'คลังสินค้า',url:'warehouses',fields:[['code','Code'],['name','Name'],['address','Address']],headers:['Code','Name','Address','Action'],row:x=>[x.code,x.name,x.address||'-',masterDeleteButton(x)]},
  zones:{title:'Zone Master',sub:'พื้นที่ภายในคลัง',url:'zones',fields:[['warehouse_code','Warehouse','select','warehouses'],['code','Code'],['name','Name']],headers:['Warehouse','Code','Name','Action'],row:x=>[x.warehouse_code,x.code,x.name,masterDeleteButton(x)]},
  locations:{title:'Location Master',sub:'Rack / Bay / Bin',url:'locations',fields:[['warehouse_code','Warehouse','select','warehouses'],['zone_code','Zone','select','zones'],['code','Code'],['name','Name']],headers:['Warehouse','Zone','Code','Name','Action'],row:x=>[x.warehouse_code,x.zone_code,x.code,x.name||'-',masterDeleteButton(x)]},
@@ -7,7 +7,7 @@ const masterDefs={
  categories:{title:'Category Master',sub:'หมวดสินค้า',url:'categories',fields:[['code','Code'],['name','Name']],headers:['Code','Name','Action'],row:x=>[x.code,x.name,masterDeleteButton(x)]},
  storageTypes:{title:'Storage Type',sub:'ประเภทการจัดเก็บ',url:'storage-types',fields:[['code','Code'],['name','Name']],headers:['Code','Name','Action'],row:x=>[x.code,x.name,masterDeleteButton(x)]},
  reasonCodes:{title:'Reason Code',sub:'เหตุผล Movement / Adjustment',url:'reason-codes',fields:[['code','Code'],['name','Name'],['movement_type','Movement Type']],headers:['Code','Name','Type','Action'],row:x=>[x.code,x.name,x.movement_type,masterDeleteButton(x)]},
- employees:{title:'User / Employee',sub:'User + Role Permission',url:'employees',fields:[['code','Code'],['name','Name'],['username','Username'],['password','Password'],['role','Role'],['email','Email']],headers:['Code','Name','Username','Role','Email','Active','Action'],row:x=>[x.code,x.name,x.username,x.role,x.email||'-',x.active?'Yes':'No',masterDeleteButton(x)]},
+ employees:{title:'User / Employee',sub:'User + Role Permission',url:'employees',fields:[['code','Code'],['name','Name'],['username','Username'],['password','Password','password'],['role','Role'],['email','Email']],headers:['Code','Name','Username','Role','Email','Active','Action'],row:x=>[x.code,x.name,x.username,x.role,x.email||'-',x.active?'Yes':'No',masterDeleteButton(x)]},
  suppliers:{title:'Supplier Master',sub:'ผู้ขาย',url:'suppliers',fields:[['code','Code'],['name','Name'],['phone','Phone'],['email','Email']],headers:['Code','Name','Phone','Email','Action'],row:x=>[x.code,x.name,x.phone||'-',x.email||'-',masterDeleteButton(x)]},
  customers:{title:'Customer Master',sub:'ลูกค้า',url:'customers',fields:[['code','Code'],['name','Name'],['phone','Phone'],['email','Email']],headers:['Code','Name','Phone','Email','Action'],row:x=>[x.code,x.name,x.phone||'-',x.email||'-',masterDeleteButton(x)]}
 };
@@ -45,20 +45,118 @@ function renderMasterPage() {
 // Only locally constructed action descriptors can create buttons. All database
 // text is escaped, and values never enter inline JavaScript handlers.
 function masterCell(value) {
+  if (value?.action === 'units') {
+    const product = value.product;
+    const codes = (product.receive_units || []).map(u => u.code).join(', ');
+    if (!['ADMIN', 'SUPERVISOR'].includes(me?.role)) return esc(codes || 'เฉพาะหน่วยหลัก');
+    return `<button class="mini" data-master-action="units" data-id="${esc(product.id)}">${esc(codes || '+ หน่วยรับ')}</button>`;
+  }
   if (value && typeof value === 'object' && value.action === 'print') {
     return `<button class="mini" data-master-action="print" data-sku="${esc(value.sku)}">Print</button>`;
   }
   if (value && typeof value === 'object' && value.action === 'delete') {
-    return `<button class="mini danger" data-master-action="delete" data-id="${esc(value.id)}" data-label="${esc(value.label)}">Delete</button>`;
+    let actions = '';
+    if (typeof activeMaster !== 'undefined' && (me?.role === 'ADMIN' || me?.role === 'SUPERVISOR' && ['products','suppliers','customers'].includes(activeMaster))) actions = '<button class="mini" data-master-action="edit" data-id="'+esc(value.id)+'">แก้ไข</button> ';
+    if (typeof activeMaster !== 'undefined' && activeMaster === 'employees' && me?.role === 'ADMIN') actions += '<button class="mini" data-master-action="reset" data-id="'+esc(value.id)+'">รหัสผ่าน</button> ';
+    if (typeof me !== 'undefined' && me?.role !== 'ADMIN') return actions || '-';
+    return actions + `<button class="mini danger" data-master-action="delete" data-id="${esc(value.id)}" data-label="${esc(value.label)}">Delete</button>`;
   }
   return esc(value);
 }
 $('masterTable').addEventListener('click', event => {
   const button = event.target.closest('button[data-master-action]');
   if (!button || !$('masterTable').contains(button)) return;
+  if (button.dataset.masterAction === 'edit') editMasterRecord(masterRows.find(p => p.id === button.dataset.id));
+  if (button.dataset.masterAction === 'reset') passwordDialog(masterRows.find(p => p.id === button.dataset.id));
   if (button.dataset.masterAction === 'print') printLabel(button.dataset.sku);
+  if (button.dataset.masterAction === 'units') editReceiveUnits(masterRows.find(p => p.id === button.dataset.id));
   if (button.dataset.masterAction === 'delete') deleteMaster(button.dataset.id, button.dataset.label);
 });
+
+async function editReceiveUnits(product) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'unit-editor';
+  dialog.setAttribute('aria-labelledby', 'unitEditorTitle');
+  dialog.innerHTML = `<form>
+    <h3 id="unitEditorTitle">หน่วยรับสินค้า</h3>
+    <p>${esc(product.sku)} · ${esc(product.name)}</p>
+    <p>หน่วยหลัก ${esc(product.unit)} · ระบุจำนวนหน่วยหลักต่อ 1 หน่วยรับ</p>
+    <div data-lines></div>
+    <button type="button" class="ghost" data-add disabled>+ เพิ่มหน่วยรับ</button>
+    <p role="status">กำลังโหลดหน่วยนับ...</p>
+    <div class="receive-actions"><button type="button" class="ghost" data-cancel>ยกเลิก</button>
+    <button type="submit" disabled>บันทึก</button></div>
+  </form>`;
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+  dialog.showModal();
+  const form = dialog.querySelector('form');
+  const status = form.querySelector('[role=status]');
+  const lines = form.querySelector('[data-lines]');
+  const add = form.querySelector('[data-add]');
+  const save = form.querySelector('[type=submit]');
+  let choices;
+  try {
+    choices = (await api('/api/units') || []).filter(u => u.code !== product.unit);
+  } catch (e) {
+    status.textContent = e.message;
+    return;
+  }
+  function refresh() {
+    const selects = [...lines.querySelectorAll('select')];
+    const used = new Set(selects.map(s => s.value));
+    for (const select of selects) {
+      for (const option of select.options) option.disabled = option.value !== select.value && used.has(option.value);
+    }
+    add.disabled = selects.length >= choices.length;
+    status.textContent = !choices.length ? 'เพิ่มหน่วยอื่นใน Unit Master ก่อน' :
+      !selects.length ? 'สินค้านี้จะรับได้เฉพาะหน่วยหลัก' : '';
+  }
+  function addLine(existing) {
+    const row = document.createElement('div');
+    row.className = 'unit-editor-row';
+    row.innerHTML = `<label>หน่วยรับ<select required>${selectOptions(choices)}</select></label>
+      <label>อัตราแปลง (${esc(product.unit)})<input type="number" step="any" min="0" required></label>
+      <button type="button" class="ghost">ลบ</button>`;
+    const select = row.querySelector('select');
+    const factor = row.querySelector('input');
+    const used = new Set([...lines.querySelectorAll('select')].map(s => s.value));
+    select.value = existing?.code || choices.find(u => !used.has(u.code))?.code || '';
+    if (existing?.base_unit === product.unit) factor.value = existing.factor;
+    select.onchange = () => { factor.value = ''; refresh(); };
+    row.querySelector('button').onclick = () => { row.remove(); refresh(); };
+    lines.append(row);
+    refresh();
+    if (!existing) factor.focus();
+  }
+  for (const unit of product.receive_units || []) addLine(unit);
+  refresh();
+  add.onclick = () => addLine();
+  save.disabled = false;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const units = Array.from(lines.children, row => ({
+      code: row.querySelector('select').value, factor: row.querySelector('input').valueAsNumber
+    }));
+    if (units.some(u => !(u.factor > 0))) {
+      status.textContent = 'กรุณาระบุอัตราแปลงมากกว่า 0';
+      return;
+    }
+    form.inert = true;
+    try {
+      await api('/api/product-receive-units/' + encodeURIComponent(product.id), {
+        method: 'PUT', body: JSON.stringify({base_unit: product.unit, units})
+      });
+      dialog.close();
+      if (activeMaster === 'products') loadMaster(masterPage);
+    } catch (e) {
+      status.textContent = e.message;
+    } finally {
+      form.inert = false;
+    }
+  };
+}
 
 function changeMasterPage(direction) {
   masterPage += direction;

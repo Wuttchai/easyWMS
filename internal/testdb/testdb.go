@@ -37,7 +37,7 @@ func Open(t *testing.T) *gorm.DB {
 		sqlBase, _ := base.DB()
 		sqlBase.Close()
 	})
-	if err := db.AutoMigrate(&models.Product{}, &models.Location{}, &models.Employee{}, &models.Inventory{}, &models.InventoryLot{}, &models.StockMovement{}, &models.StockCount{}, &models.Adjustment{}, &models.MutationReceipt{}); err != nil {
+	if err := db.AutoMigrate(&models.Product{}, &models.Unit{}, &models.ProductReceiveUnit{}, &models.Location{}, &models.Employee{}, &models.Inventory{}, &models.InventoryLot{}, &models.StockMovement{}, &models.StockCount{}, &models.Adjustment{}, &models.Company{}, &models.DocumentCounter{}, &models.AuditEntry{}, &models.MutationReceipt{}); err != nil {
 		t.Fatal(err)
 	}
 	return db

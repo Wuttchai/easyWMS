@@ -20,6 +20,7 @@ func requiredMasterFields(values ...*string) error {
 func (h Handler) validateMaster(value any) error {
 	switch row := value.(type) {
 	case *models.Product:
+		row.Barcode = strings.TrimSpace(row.Barcode)
 		if err := requiredMasterFields(&row.SKU, &row.Name); err != nil {
 			return err
 		}

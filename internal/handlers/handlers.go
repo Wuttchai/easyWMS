@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"os"
 
 	"strconv"
 	"strings"
@@ -40,12 +41,16 @@ func (h Handler) Login(c *gin.Context) {
 		return
 	}
 	if !strings.HasPrefix(u.PasswordHash, "$2") {
-		if err := h.DB.Model(&u).Update("password_hash", auth.HashPassword(req.Password)).Error; err != nil {
+		if err := h.DB.Model(&u).Where("password_hash=?", u.PasswordHash).Update("password_hash", auth.HashPassword(req.Password)).Error; err != nil {
 			c.JSON(500, gin.H{"error": "unable to upgrade password"})
 			return
 		}
 	}
-	token, _ := auth.Sign(h.JWTSecret, auth.Claims{UserID: u.ID.String(), Username: u.Username, Role: u.Role, Exp: auth.ExpiresIn(12)})
+	if os.Getenv("APP_ENV") == "production" && demoPassword(req.Password) {
+		c.JSON(401, gin.H{"error": "password reset required"})
+		return
+	}
+	token, _ := auth.Sign(h.JWTSecret, auth.Claims{UserID: u.ID.String(), Username: u.Username, Role: u.Role, Version: u.SessionVersion, Exp: auth.ExpiresIn(12)})
 	c.JSON(200, gin.H{"token": token, "user": gin.H{"id": u.ID, "name": u.Name, "username": u.Username, "role": u.Role}})
 }
 func (h Handler) Auth() gin.HandlerFunc {
@@ -57,7 +62,7 @@ func (h Handler) Auth() gin.HandlerFunc {
 			return
 		}
 		var account models.Employee
-		if err := h.DB.Where("id = ? AND active = ?", cl.UserID, true).First(&account).Error; err != nil {
+		if err := h.DB.Where("id = ? AND active = ?", cl.UserID, true).First(&account).Error; err != nil || account.SessionVersion != cl.Version {
 			c.AbortWithStatusJSON(401, gin.H{"error": "unauthorized"})
 			return
 		}
@@ -85,24 +90,25 @@ func user(c *gin.Context) string { v, _ := c.Get("username"); return fmt.Sprint(
 
 func (h Handler) Dashboard(c *gin.Context) {
 	var products, locations, warehouses, employees, pending int64
-	var inv []models.Inventory
 	var movements []models.StockMovement
 	h.DB.Model(&models.Product{}).Count(&products)
 	h.DB.Model(&models.Location{}).Count(&locations)
 	h.DB.Model(&models.Warehouse{}).Count(&warehouses)
 	h.DB.Model(&models.Employee{}).Where("active=?", true).Count(&employees)
 	h.DB.Model(&models.Adjustment{}).Where("status=?", "PENDING").Count(&pending)
-	h.DB.Preload("Product").Preload("Location").Find(&inv)
 	h.DB.Preload("Product").Preload("Location").Order("created_at desc").Limit(8).Find(&movements)
-	total := 0.0
-	low := 0
-	for _, x := range inv {
-		total += x.Qty
-		if x.Qty <= x.Product.MinStock {
-			low++
-		}
+	var stats struct {
+		Total float64
+		Low   int64
 	}
-	c.JSON(200, gin.H{"products": products, "locations": locations, "warehouses": warehouses, "employees": employees, "total_qty": total, "low_stock": low, "pending_adjustments": pending, "recent_movements": movements})
+	if err := h.DB.Raw(`SELECT COALESCE(SUM(qty),0) AS total,
+		COUNT(*) FILTER (WHERE COALESCE(qty,0)<=min_stock) AS low
+		FROM products LEFT JOIN (SELECT product_id,SUM(qty) AS qty FROM inventories GROUP BY product_id) AS balances
+		ON products.id=balances.product_id`).Scan(&stats).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load stock summary"})
+		return
+	}
+	c.JSON(200, gin.H{"products": products, "locations": locations, "warehouses": warehouses, "employees": employees, "total_qty": stats.Total, "low_stock": stats.Low, "pending_adjustments": pending, "recent_movements": movements})
 }
 
 func (h Handler) bindCreate(c *gin.Context, v any) bool {
@@ -125,7 +131,10 @@ func (h Handler) create(c *gin.Context, v any) {
 }
 func (h Handler) ListProducts(c *gin.Context) {
 	var r []models.Product
-	h.DB.Order("sku").Find(&r)
+	if err := h.DB.Preload("ReceiveUnits", func(db *gorm.DB) *gorm.DB { return db.Order("unit_code") }).Order("sku").Find(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load products"})
+		return
+	}
 	c.JSON(200, r)
 }
 func (h Handler) CreateProduct(c *gin.Context) {
@@ -133,10 +142,11 @@ func (h Handler) CreateProduct(c *gin.Context) {
 	if !h.bindCreate(c, &r) {
 		return
 	}
+	r.ReceiveUnits = nil
 	if r.Unit == "" {
 		r.Unit = "PCS"
 	}
-	h.create(c, &r)
+	h.saveProduct(c, &r, false)
 }
 func (h Handler) ListWarehouses(c *gin.Context) {
 	var r []models.Warehouse
@@ -299,6 +309,9 @@ func (h Handler) DeleteMaster(c *gin.Context) {
 		if err = h.DB.First(&row, "id = ?", id).Error; err == nil {
 			var count int64
 			h.DB.Model(&models.Product{}).Where("unit = ?", row.Code).Count(&count)
+			if count == 0 {
+				h.DB.Model(&models.ProductReceiveUnit{}).Where("unit_code = ?", row.Code).Count(&count)
+			}
 			if count > 0 {
 				c.JSON(400, gin.H{"error": "cannot delete unit because it is used by products"})
 				return
@@ -446,7 +459,7 @@ func (h Handler) CreateEmployee(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	if len(req.Password) < 12 || len(req.Password) > 72 || strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" {
+	if demoPassword(req.Password) || len(req.Password) < 12 || len(req.Password) > 72 || strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" {
 		c.JSON(400, gin.H{"error": "name, code and username are required; password must be 12 to 72 bytes"})
 		return
 	}
@@ -460,7 +473,10 @@ func (h Handler) CreateEmployee(c *gin.Context) {
 
 func (h Handler) ListInventory(c *gin.Context) {
 	var r []models.Inventory
-	h.DB.Preload("Product").Preload("Location").Order("updated_at desc").Find(&r)
+	if err := h.DB.Preload("Product").Preload("Location").Order("updated_at desc").Find(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load inventory"})
+		return
+	}
 	c.JSON(200, r)
 }
 func (h Handler) ListLotInventory(c *gin.Context) {
@@ -481,7 +497,16 @@ func (h Handler) ListMovements(c *gin.Context) {
 	if typ := c.Query("type"); typ != "" {
 		query = query.Where("type = ?", typ)
 	}
-	if err := query.Order("created_at desc").Limit(300).Find(&r).Error; err != nil {
+	query = historyFilter(query, c, "reference")
+	if typ := c.Query("type"); (typ == "IN" || typ == "OUT" || typ == "TRANSFER_OUT") && c.Query("documents") == "1" {
+		// Keep all lines of each receipt, including older receipts without a receipt ID.
+		const key = "COALESCE(NULLIF(document_id,''), NULLIF(receipt_id, ''), 'ref:' || NULLIF(reference, ''), 'row:' || CAST(id AS text))"
+		recent := query.Session(&gorm.Session{}).Model(&models.StockMovement{}).Select(key + " AS document_key").Group("document_key").Order("MAX(created_at) DESC, document_key").Offset(historyOffset(c)).Limit(300)
+		query = h.DB.Preload("Product").Preload("Location").Where("type = ?", typ).Where(key+" IN (?)", recent)
+	} else {
+		query = query.Offset(historyOffset(c)).Limit(300)
+	}
+	if err := query.Order("created_at desc,id").Find(&r).Error; err != nil {
 		c.JSON(500, gin.H{"error": "unable to load movement history"})
 		return
 	}
@@ -489,20 +514,76 @@ func (h Handler) ListMovements(c *gin.Context) {
 }
 func (h Handler) ListStockCounts(c *gin.Context) {
 	var r []models.StockCount
-	h.DB.Preload("Product").Preload("Location").Order("created_at desc").Limit(100).Find(&r)
+	recent := historyFilter(h.DB.Model(&models.StockCount{}), c, "document_no").Select("document_no").Group("document_no").Order("MAX(created_at) DESC, document_no").Offset(historyOffset(c)).Limit(100)
+	if err := h.DB.Preload("Product").Preload("Location").Where("document_no IN (?)", recent).
+		Order("created_at desc, document_no, line_no").Find(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load stock counts"})
+		return
+	}
 	c.JSON(200, r)
 }
 func (h Handler) ListAdjustments(c *gin.Context) {
 	var r []models.Adjustment
-	h.DB.Preload("Product").Preload("Location").Order("created_at desc").Limit(200).Find(&r)
+	if err := historyFilter(h.DB.Preload("Product").Preload("Location"), c, "document_no").Order("created_at desc,id").Offset(historyOffset(c)).Limit(200).Find(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "unable to load adjustments"})
+		return
+	}
 	c.JSON(200, r)
 }
 
-func (h Handler) Receive(c *gin.Context) { h.applyMovement(c, "IN", "receive completed") }
-func (h Handler) Issue(c *gin.Context)   { h.applyMovement(c, "OUT", "issue completed") }
+func (h Handler) Receive(c *gin.Context) {
+	var req services.ReceiveRequest
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Items == nil {
+		h.applyMovement(c, "IN", "receive completed")
+		return
+	}
+	req.CreatedBy = user(c)
+	reference, err := services.ReceiveStock(h.DB, req)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"message": "receive completed", "reference": reference})
+}
+func (h Handler) Issue(c *gin.Context) {
+	var req services.IssueDocument
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Lines == nil {
+		h.applyMovement(c, "OUT", "issue completed")
+		return
+	}
+	reference, err := services.IssueStock(h.DB, req, user(c))
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"message": "issue completed", "reference": reference})
+}
+func (h Handler) Reverse(c *gin.Context) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "invalid reason"})
+		return
+	}
+	reference, err := services.ReverseDocument(h.DB, c.Param("id"), user(c), req.Reason)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"reference": reference})
+}
 func (h Handler) applyMovement(c *gin.Context, typ, msg string) {
 	var req services.MovementRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -514,8 +595,23 @@ func (h Handler) applyMovement(c *gin.Context, typ, msg string) {
 	c.JSON(200, gin.H{"message": msg})
 }
 func (h Handler) Transfer(c *gin.Context) {
+	var document services.TransferDocumentRequest
+	if err := c.ShouldBindBodyWithJSON(&document); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if document.Items != nil {
+		document.CreatedBy = user(c)
+		reference, err := services.TransferDocument(h.DB, document)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(200, gin.H{"message": "transfer completed", "reference": reference})
+		return
+	}
 	var req services.TransferRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -527,8 +623,23 @@ func (h Handler) Transfer(c *gin.Context) {
 	c.JSON(200, gin.H{"message": "transfer completed"})
 }
 func (h Handler) StockCount(c *gin.Context) {
+	var doc services.CountDocument
+	if err := c.ShouldBindBodyWithJSON(&doc); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if doc.Items != nil {
+		doc.CreatedBy = user(c)
+		rows, err := services.ApplyCountDocument(h.DB, doc)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(200, gin.H{"message": "stock count saved", "document_no": rows[0].DocumentNo, "data": rows})
+		return
+	}
 	var req services.StockCountRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}

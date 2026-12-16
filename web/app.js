@@ -1,6 +1,6 @@
 (() => {
   const assetVersion = new URL(document.currentScript.src).searchParams.get('v') || Date.now().toString();
-  const scripts = ['/js/core.js', '/js/inventory.js', '/js/master.js', '/js/transactions.js', '/js/scanner.js'];
+  const scripts = ['/js/core.js', '/js/inventory.js', '/js/master.js', '/js/transactions.js', '/js/scanner.js', '/js/commercial.js'];
   let index = 0;
 
   function loadNext() {

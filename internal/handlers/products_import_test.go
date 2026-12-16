@@ -77,4 +77,26 @@ func TestImportProductsAtomic(t *testing.T) {
 	if saved.Name != "Changed" || saved.ID != p.ID || count != 2 {
 		t.Fatalf("upsert failed: %+v count=%d", saved, count)
 	}
+	if code := send("sku,name,barcode,unit\nEXISTING,Changed,BC1,KG\n"); code != 200 {
+		t.Fatal(code)
+	}
+	loc := models.Location{Code: "L"}
+	if err := db.Create(&loc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Inventory{ProductID: p.ID, LocationID: loc.ID, Qty: 5}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"sku,name,unit\nEXISTING,Invalid,PCS\n", "sku,name,barcode\nNEW,Invalid,BC1\n", "sku,name\nBC1,Invalid\n"} {
+		if code := send(input); code != 400 {
+			t.Fatalf("unsafe import accepted: %d", code)
+		}
+	}
+	if code := send("sku,name\nEXISTING,Renamed\n"); code != 200 {
+		t.Fatal(code)
+	}
+	var renamed models.Product
+	if err := db.First(&renamed, "id=?", p.ID).Error; err != nil || renamed.Barcode != "BC1" || renamed.Unit != "KG" || renamed.Name != "Renamed" {
+		t.Fatalf("missing column lost data: %+v", renamed)
+	}
 }

@@ -1,8 +1,10 @@
-# EasyWMS Demo V3
+# EasyWMS 1.0 Commercial Edition · รุ่นทดสอบก่อนส่งมอบ
 
-Mini WMS สำหรับ Demo ลูกค้า SME / โรงงาน พัฒนาด้วย **Go + Gin + GORM + PostgreSQL + Vanilla JS** ไม่ต้องติดตั้ง Node/NPM สำหรับการรันระบบ
+ระบบจัดการคลังสินค้าสำหรับ SME / โรงงาน พัฒนาด้วย **Go + Gin + GORM + PostgreSQL + Vanilla JS** ไม่ต้องติดตั้ง Node/NPM สำหรับการรันระบบ
 
-## V3 Highlights
+คู่มือรุ่น 1.0 สำหรับการติดตั้งแยกบริษัท การสำรองข้อมูล และการตรวจรับอยู่ใน [PILOT.md](PILOT.md) ขั้นตอนเดโมและรหัสตัวอย่างด้านล่างใช้กับฐานพัฒนาเท่านั้น
+
+## คุณสมบัติหลัก
 
 - Login + signed token (JWT-style HMAC token) และ Role
   - `ADMIN`
@@ -58,13 +60,12 @@ go mod tidy
 ### 3) Run
 
 ```powershell
-Copy-Item .env.example .env
-. ./scripts/Load-Env.ps1 .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 $env:SEED_DEMO = 'true' # เฉพาะฐานข้อมูลเดโม
 go run ./cmd/server
 ```
 
-แอปไม่โหลด .env อัตโนมัติ ต้องโหลดเข้าตัวแปรแวดล้อมก่อนรันทุก terminal ใหม่
+แอปโหลดค่าใน `.env` ให้อัตโนมัติ หากมีไฟล์นี้อยู่แล้วไม่ต้องคัดลอกซ้ำ ตัวแปรที่ตั้งไว้ใน terminal จะมีความสำคัญกว่าค่าใน `.env`
 
 เปิด:
 

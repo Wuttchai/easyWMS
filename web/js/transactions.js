@@ -1,28 +1,83 @@
 async function postAction(url,body,msgId){const m=$(msgId);try{const d=await api(url,{method:'POST',body:JSON.stringify(body)});m.className='msg success';m.textContent=(d.message||'completed')+' ✓';loadDashboard();return d}catch(e){m.className='msg error';m.textContent=e.message;throw e}}
-async function submitMovement(type){if(type==='issue')return submitIssue();if(type==='receive'&&$('receiveSubmit').disabled)return;const p=type==='receive'?'r':'i',body={sku:$(p+'Sku').value,location_code:$(p+'Loc').value,qty:Number($(p+'Qty').value),lot_no:$(p+'Lot').value,reference:$(p+'Ref').value,reason_code:$(p+'Reason').value};if(type==='receive'){body.supplier_code=$('rSupplier').value;if($('rMfg').value)body.mfg_date=new Date($('rMfg').value+'T00:00:00Z').toISOString();if($('rExp').value)body.exp_date=new Date($('rExp').value+'T00:00:00Z').toISOString()}if(type==='receive')$('receiveSubmit').disabled=true;try{await postAction('/api/'+type,body,type+'Msg');if(type==='receive'){clearReceiveForm();showReceiveHistory('รับสินค้าเข้าคลังเรียบร้อยแล้ว');loadLocations()}}catch(e){alert(e.message)}finally{if(type==='receive')$('receiveSubmit').disabled=false}}
+const transferItemFields = ['tSku','tFrom','tTo','tQty'];
+let transferItems = [];
+
+function readTransferItem() {
+  const item = {
+    sku: $('tSku').value.trim(),
+    from_location: $('tFrom').value,
+    to_location: $('tTo').value,
+    qty: Number($('tQty').value)
+  };
+  if (!item.sku || !item.from_location || !item.to_location || !Number.isFinite(item.qty) || item.qty <= 0) {
+    throw new Error('ระบุสินค้า ต้นทาง ปลายทาง และจำนวนที่มากกว่า 0');
+  }
+  if (item.from_location === item.to_location) throw new Error('ต้นทางและปลายทางต้องต่างกัน');
+  return item;
+}
+
+function renderTransferItems() {
+  $('transferItems').innerHTML = transferItems.length ? table(
+    ['SKU','ต้นทาง','ปลายทาง','จำนวน','จัดการ'],
+    transferItems.map((item, index) => `<tr><td>${esc(item.sku)}</td><td>${esc(item.from_location)}</td>
+      <td>${esc(item.to_location)}</td><td>${fmt(item.qty)}</td>
+      <td><button class="ghost" onclick="removeTransferItem(${index})">ลบ</button></td></tr>`)
+  ) : '';
+}
+
+function transferError(error) {
+  $('transferMsg').className = 'msg error';
+  $('transferMsg').textContent = error.message;
+}
+
+function addTransferItem() {
+  try {
+    transferItems.push(readTransferItem());
+    transferItemFields.forEach(id => $(id).value = '');
+    transferSkuAuto = false;
+    updateTransferSources();
+    renderTransferItems();
+    $('transferMsg').textContent = '';
+    $('tFrom').focus();
+  } catch (error) {
+    transferError(error);
+  }
+}
+
+function removeTransferItem(index) {
+  transferItems.splice(index, 1);
+  renderTransferItems();
+  const buttons = $('transferItems').querySelectorAll('button');
+  (buttons[Math.min(index, buttons.length - 1)] || $('tFrom')).focus();
+}
+
 async function submitTransfer() {
   if ($('transferSubmit').disabled) return;
-  if (!$('tFrom').value) {
-    $('transferMsg').className = 'msg error';
-    $('transferMsg').textContent = 'เลือกต้นทางที่มีสินค้าใน Inventory';
-    $('transferMsg').textContent = validationMessage($('transferMsg').textContent);
-    alert($('transferMsg').textContent);
-    $('tFrom').focus();
-    return;
-  }
-  $('transferSubmit').disabled = true;
   try {
-    await postAction('/api/transfer',{sku:$('tSku').value,from_location:$('tFrom').value,to_location:$('tTo').value,qty:Number($('tQty').value),reference:$('tRef').value,reason_code:$('tReason').value},'transferMsg');
-    await showTransferHistory('ย้ายสินค้าเรียบร้อยแล้ว');
+    const items = [...transferItems];
+    if (!items.length || transferItemFields.some(id => $(id).value.trim())) items.push(readTransferItem());
+    $('transferSubmit').disabled = true;
+    $('transferFields').inert = true;
+    const result = await postAction('/api/transfer', {
+      items, reference: $('tRef').value.trim(), reason_code: $('tReason').value
+    }, 'transferMsg');
+    await showTransferHistory(`บันทึกใบย้ายสินค้า ${result.reference} แล้ว (${items.length} รายการ)`);
     await loadLocations();
-  } catch (e) { alert(e.message); } finally { $('transferSubmit').disabled = false; }
+  } catch (error) {
+    transferError(error);
+  } finally {
+    $('transferSubmit').disabled = false;
+    $('transferFields').inert = false;
+  }
 }
 
 async function openTransferForm() {
   if ($('transferSubmit').disabled) return;
   ['tSku','tFrom','tTo','tQty','tRef'].forEach(id => $(id).value = '');
+  transferItems = [];
+  renderTransferItems();
   transferSkuAuto = false;
-  $('tProductPicker').classList.add('hidden');
+  productSearch($('tSku'), transferProducts, editTransferSku, editTransferSku);
   $('tReason').value = 'TRF';
   $('transferMsg').textContent = '';
   $('transferMsg').className = 'msg';
@@ -57,7 +112,8 @@ async function loadTransferSources() {
 function updateTransferSources() {
   const selected = $('tFrom').value;
   const sku = transferSkuAuto ? '' : $('tSku').value.trim();
-  const rows = transferInventory.filter(row => !sku || row.product?.sku === sku || row.product?.barcode === sku);
+  const exact = exactProduct(stockProducts(transferInventory), sku);
+  const rows = exact ? transferInventory.filter(row => row.product.sku === exact.sku) : transferInventory;
   const locations = [...new Map(rows.map(row => [row.location.code, row.location])).values()];
   $('tFrom').innerHTML = `<option value="">${locations.length ? 'เลือกต้นทางจาก Inventory' : 'ไม่พบสต็อกคงเหลือ'}</option>` + locations.map(location => {
     const stock = rows.filter(row => row.location.code === location.code).map(row => `${row.product?.sku || '-'}: ${fmt(row.qty)} ${row.product?.unit || ''}`).join(', ');
@@ -65,32 +121,22 @@ function updateTransferSources() {
   }).join('');
   $('tFrom').value = locations.some(location => location.code === selected) ? selected : '';
   $('tFrom').disabled = !locations.length;
-  updateTransferProducts(false);
 }
 
 function editTransferSku() {
-  transferSkuAuto = false;
+  transferSkuAuto = !!$('tFrom').value;
   updateTransferSources();
 }
 
-function updateTransferProducts(autoFill = true) {
-  const rows = transferInventory.filter(row => row.location.code === $('tFrom').value && row.product?.sku);
-  const products = [...new Map(rows.map(row => [row.product.sku, row.product])).values()];
-  const current = $('tSku').value.trim();
-  const matching = products.find(product => product.sku === current || product.barcode === current);
-  $('tProduct').innerHTML = '<option value="">เลือกสินค้า</option>' + products.map(product => `<option value="${esc(product.sku)}">${esc(product.sku)} - ${esc(product.name)}</option>`).join('');
-  $('tProductPicker').classList.toggle('hidden', products.length <= 1);
-  $('tProduct').value = matching?.sku || '';
-  if (autoFill) {
-    $('tSku').value = products.length === 1 ? products[0].sku : matching?.sku || '';
-    $('tProduct').value = $('tSku').value;
-    transferSkuAuto = true;
-    updateTransferSources();
-  }
+function transferProducts() {
+  const from = $('tFrom').value;
+  return stockProducts(transferInventory.filter(row => !from || row.location.code === from));
 }
 
-function selectTransferProduct() {
-  $('tSku').value = $('tProduct').value;
+function updateTransferProducts() {
+  const products = transferProducts();
+  const matching = exactProduct(products, $('tSku').value);
+  $('tSku').value = matching?.sku || ($('tFrom').value && products.length === 1 ? products[0].sku : '');
   transferSkuAuto = true;
   updateTransferSources();
 }
@@ -114,7 +160,7 @@ async function loadTransferHistory() {
   $('transferTable').textContent = 'กำลังโหลดประวัติการย้ายสินค้า...';
   try {
     // Each transfer has two movements; show its outgoing movement once.
-    const rows = await api('/api/movements?type=TRANSFER_OUT');
+    const rows = await historyData('transferTable', '/api/movements?type=TRANSFER_OUT&documents=1');
     if (loadId !== transferHistoryLoadId) return;
     transferRows = rows || [];
     renderTransferPage();
@@ -125,7 +171,7 @@ async function loadTransferHistory() {
 }
 
 function renderTransferPage() {
-  renderSearchTable('transferTable', table(['วันที่ย้าย','เอกสารอ้างอิง','SKU','สินค้า','ต้นทาง','ปลายทาง','จำนวน','หน่วย','ผู้ย้าย'], transferRows.map(x => `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.reference || '-')}</td><td>${esc(x.product?.sku || '-')}</td><td>${esc(x.product?.name || '-')}</td><td>${esc(x.location?.code || '-')}</td><td>${esc(x.note?.startsWith('To ') ? x.note.slice(3) : '-')}</td><td>${fmt(x.qty)}</td><td>${esc(x.product?.unit || '-')}</td><td>${esc(x.created_by || '-')}</td></tr>`)), {page: transferPage, pageSize: transferPageSize, onPage: page => { transferPage = page; }});
+  renderMovementDocuments('transferTable', transferRows, transferPage, transferPageSize, page => { transferPage = page; }, 'ใบย้ายสินค้า', showTransferHistory);
 }
 
 function changeTransferPage(direction) {
@@ -141,6 +187,7 @@ async function submitAdjustment() {
   } catch (e) { alert(e.message); } finally { $('adjustmentSubmit').disabled = false; }
 }
 
+let adjustmentProducts = [];
 async function openAdjustmentForm() {
   if ($('adjustmentSubmit').disabled) return;
   ['aSku','aLoc','aLot','aQty','aRef','aNote','aReason'].forEach(id => $(id).value = '');
@@ -150,7 +197,15 @@ async function openAdjustmentForm() {
   $('adjustmentHistory').classList.add('hidden');
   $('adjustmentForm').classList.remove('hidden');
   $('pageSub').textContent = 'สร้างคำขอปรับสต็อก';
-  await loadLocations();
+  adjustmentProducts = [];
+  productSearch($('aSku'), () => adjustmentProducts, () => {}, () => $('aLoc').focus());
+  try {
+    const [products] = await Promise.all([api('/api/products'), loadLocations()]);
+    adjustmentProducts = products || [];
+  } catch (e) {
+    $('adjustmentMsg').className = 'msg error';
+    $('adjustmentMsg').textContent = 'โหลดรายการสินค้าไม่สำเร็จ กรุณาระบุ SKU หรือ Barcode';
+  }
   $('aSku').focus();
 }
 
@@ -172,7 +227,7 @@ async function loadAdjustments(page = 1) {
   adjustmentPage = page;
   $('adjustmentTable').textContent = 'กำลังโหลดคำขอปรับสต็อก...';
   try {
-    const rows = await api('/api/adjustments');
+    const rows = await historyData('adjustmentTable', '/api/adjustments');
     if (loadId !== adjustmentLoadId) return;
     adjustmentRows = rows || [];
     renderAdjustmentPage();
@@ -194,62 +249,190 @@ function changeAdjustmentPage(direction) {
   adjustmentPage += direction;
   renderAdjustmentPage();
 }
-function clearReceiveForm() {
-  $('rProduct').value = '';
-  $('rSupplier').value = '';
-  ['rSku','rLoc','rQty','rLot','rMfg','rExp','rRef'].forEach(id => $(id).value = '');
-  $('rReason').value = 'RCV';
-  $('receiveMsg').textContent = '';
-  $('receiveMsg').className = 'msg';
+let receiveProducts = [], receiveLocations = [], receiveFormLoadId = 0, receiveLineId = 0;
+
+function receiveLocationOptions() {
+  return '<option value="">เลือก Location</option>' + receiveLocations.map(location =>
+    `<option value="${esc(location.code)}">${esc(location.code)} · ${esc(location.name || location.warehouse_code || '')}</option>`
+  ).join('');
 }
 
-async function openReceiveForm() {
-  clearReceiveForm();
-  $('receiveHistory').classList.add('hidden');
-  $('receiveForm').classList.remove('hidden');
-  $('pageSub').textContent = 'รับสินค้าเข้าคลัง';
-  await Promise.all([loadLocations(), loadReceiveSuppliers(), loadReceiveProducts()]);
-  ($('rProduct').disabled ? $('rSku') : $('rProduct')).focus();
+function updateReceiveItemCount() {
+  $('receiveItemCount').textContent = `${$('receiveItems').rows.length} แถว`;
 }
 
-let receiveProducts = [], receiveProductsLoadId = 0;
+function addReceiveItem(focus = true) {
+  const skuId = 'receiveSku' + ++receiveLineId;
+  $('receiveItems').insertAdjacentHTML('beforeend', `<tr>
+    <td><div class="receive-sku-field"><input id="${skuId}" data-field="sku" type="search" placeholder="ชื่อ / SKU / Barcode" aria-label="ค้นหาสินค้า" autocomplete="off">
+      <button class="ghost" onclick="openScanner('${skuId}')">สแกน</button></div></td>
+    <td data-product-name>–</td>
+    <td><select data-field="location" aria-label="Location">${receiveLocationOptions()}</select></td>
+    <td><input data-field="qty" type="number" min="0" step="any" aria-label="จำนวนรับ" oninput="updateReceivePreview(this)"></td>
+    <td><select data-unit aria-label="หน่วยรับ" disabled onchange="updateReceiveConversion(this)">
+      <option value="">เลือกสินค้าก่อน</option></select></td>
+    <td><label data-conversion><input data-factor type="number" readonly aria-label="จำนวนหน่วยสต็อกต่อหน่วยรับ"><small></small></label>
+      <output data-stock-preview aria-live="polite"></output>
+    </td>
+    <td><input data-field="lot" aria-label="Lot หรือ Batch"></td>
+    <td><input data-field="mfg" type="date" aria-label="วันผลิต"></td>
+    <td><input data-field="exp" type="date" aria-label="วันหมดอายุ"></td>
+    <td><button class="ghost receive-remove" onclick="removeReceiveItem(this)">ลบแถว</button></td>
+  </tr>`);
+  const input = $(skuId);
+  productSearch(input, () => receiveProducts, () => syncReceiveProduct(input), () => syncReceiveProduct(input));
+  updateReceiveItemCount();
+  if (focus) $(skuId).focus();
+}
 
-async function loadReceiveProducts() {
-  const loadId = ++receiveProductsLoadId;
-  receiveProducts = [];
-  $('rProduct').disabled = true;
-  $('rProduct').innerHTML = '<option value="">เลือกสินค้า</option>';
-  $('receiveProductHint').textContent = 'กำลังโหลดสินค้า...';
+function removeReceiveItem(button) {
+  const row = button.closest('tr');
+  const adjacent = row.nextElementSibling || row.previousElementSibling;
+  row.remove();
+  updateReceiveItemCount();
+  (adjacent?.querySelector('[data-field="sku"]') || $('receiveAddLine')).focus();
+}
+
+function syncReceiveProduct(input) {
+  const value = input.value.trim();
+  const product = value && (receiveProducts.find(product => product.sku === value) ||
+    receiveProducts.find(product => product.barcode === value));
+  const row = input.closest('tr');
+  row.querySelector('[data-product-name]').textContent = product?.name || '–';
+  const select = row.querySelector('[data-unit]');
+  select.disabled = !product;
+  select.dataset.base = product?.unit || '';
+  select.replaceChildren(new Option(product?.unit || 'เลือกสินค้าก่อน', select.dataset.base));
+  if (product) {
+    select.options[0].dataset.factor = '1';
+    for (const unit of product.receive_units || []) {
+      if (unit.base_unit !== product.unit || unit.code === product.unit) continue;
+      const option = new Option(unit.code, unit.code);
+      option.dataset.factor = String(unit.factor);
+      select.add(option);
+    }
+  }
+  updateReceiveConversion(select);
+}
+
+function updateReceiveConversion(select) {
+  const label = select.closest('tr').querySelector('[data-conversion]');
+  const factor = label.querySelector('input');
+  factor.value = select.selectedOptions[0]?.dataset.factor || '';
+  label.querySelector('small').textContent = select.dataset.base;
+  updateReceivePreview(select);
+}
+
+function updateReceivePreview(input) {
+  const row = input.closest('tr');
+  const unit = row.querySelector('[data-unit]').dataset.base;
+  const qty = row.querySelector('[data-field="qty"]').valueAsNumber;
+  const factor = row.querySelector('[data-factor]').valueAsNumber;
+  const total = qty * factor;
+  row.querySelector('[data-stock-preview]').textContent =
+    unit && qty > 0 && factor > 0 && Number.isFinite(total) && total > 0
+      ? `จำนวนเข้าสต็อก ${total.toLocaleString(undefined, {maximumSignificantDigits: 15})} ${unit}` : '';
+}
+
+function readReceiveItems() {
+  const items = [];
+  Array.from($('receiveItems').rows).forEach((row, index) => {
+    const fields = [...row.querySelectorAll('[data-field]')];
+    const [sku, location, qty, lot, mfg, exp] = fields.map(field => field.value.trim());
+    if (!sku && !location && !qty && !lot && !mfg && !exp) return;
+    const amount = Number(qty);
+    if (!sku || !location || !Number.isFinite(amount) || amount <= 0) {
+      fields[!sku ? 0 : !location ? 1 : 2].focus();
+      throw new Error(`แถวที่ ${index + 1} กรุณาระบุ SKU หรือ Barcode, Location และจำนวนที่มากกว่า 0`);
+    }
+    if (mfg && exp && exp < mfg) {
+      fields[5].focus();
+      throw new Error(`แถวที่ ${index + 1} วันหมดอายุต้องไม่ก่อนวันผลิต`);
+    }
+    const select = row.querySelector('[data-unit]');
+    const factor = row.querySelector('[data-factor]');
+    const convert = !select.disabled && select.value !== select.dataset.base;
+    if (convert && (!Number.isFinite(factor.valueAsNumber) || factor.valueAsNumber <= 0)) {
+      select.focus();
+      throw new Error(`แถวที่ ${index + 1} กรุณาตรวจสอบอัตราแปลงใน Product Master`);
+    }
+    items.push({
+      sku, location_code: location, qty: amount, lot_no: lot,
+      unit: select.value, unit_factor: convert ? factor.valueAsNumber : 1,
+      ...(mfg && {mfg_date: mfg + 'T00:00:00Z'}),
+      ...(exp && {exp_date: exp + 'T00:00:00Z'})
+    });
+  });
+  if (!items.length) throw new Error('กรุณาระบุสินค้าอย่างน้อยหนึ่งรายการ');
+  return items;
+}
+
+async function submitReceive() {
+  if ($('receiveSubmit').disabled) return;
   try {
-    const products = await api('/api/products');
-    if (loadId !== receiveProductsLoadId) return;
-    receiveProducts = products || [];
-    $('rProduct').innerHTML += receiveProducts.map(product => `<option value="${esc(product.sku)}">${esc(product.sku)} - ${esc(product.name)}${product.unit ? ' (' + esc(product.unit) + ')' : ''}</option>`).join('');
-    $('rProduct').disabled = !receiveProducts.length;
-    $('receiveProductHint').textContent = receiveProducts.length ? '' : 'ยังไม่มีสินค้า เพิ่มได้ที่ Master Data > Product';
-    syncReceiveProduct();
-  } catch (e) {
-    if (loadId !== receiveProductsLoadId) return;
-    $('receiveProductHint').textContent = 'โหลดสินค้าไม่สำเร็จ: ' + e.message;
+    const items = readReceiveItems();
+    $('receiveSubmit').disabled = true;
+    $('receiveFields').inert = true;
+    const result = await postAction('/api/receive', {
+      items,
+      supplier_code: $('rSupplier').value,
+      reference: $('rRef').value.trim(),
+      reason_code: $('rReason').value
+    }, 'receiveMsg');
+    showReceiveHistory(`บันทึกใบรับสินค้า ${result.reference} แล้ว (${items.length} รายการ)`);
+  } catch (error) {
+    $('receiveMsg').className = 'msg error';
+    $('receiveMsg').textContent = error.message;
+  } finally {
+    $('receiveSubmit').disabled = false;
+    $('receiveFields').inert = false;
   }
 }
 
-function selectReceiveProduct() {
-  $('rSku').value = $('rProduct').value;
+async function openReceiveForm() {
+  if ($('receiveSubmit').disabled) return;
+  const loadId = ++receiveFormLoadId;
+  receiveProducts = [];
+  receiveLocations = [];
+  $('rRef').value = '';
+  $('rReason').value = 'RCV';
+  $('receiveMsg').textContent = '';
+  $('receiveItems').replaceChildren();
+  $('receiveHistory').classList.add('hidden');
+  $('receiveForm').classList.remove('hidden');
+  $('pageSub').textContent = 'สร้างใบรับสินค้า';
+  addReceiveItem(false);
+  const [products, locations] = await Promise.allSettled([
+    api('/api/products'), api('/api/locations'), loadReceiveSuppliers(loadId)
+  ]);
+  if (loadId !== receiveFormLoadId) return;
+  if (products.status === 'rejected') {
+    $('receiveMsg').className = 'msg error';
+    $('receiveMsg').textContent = 'โหลดสินค้าไม่สำเร็จ ใช้ได้เฉพาะหน่วยหลักของสินค้า';
+  }
+  if (products.status === 'fulfilled') {
+    receiveProducts = products.value || [];
+    $('receiveItems').querySelectorAll('[data-field="sku"]').forEach(syncReceiveProduct);
+  }
+  if (locations.status === 'fulfilled') {
+    receiveLocations = locations.value || [];
+    $('receiveItems').querySelectorAll('[data-field="location"]').forEach(select => {
+      select.innerHTML = receiveLocationOptions();
+    });
+  } else {
+    $('receiveMsg').className = 'msg error';
+    $('receiveMsg').textContent = 'โหลด Location ไม่สำเร็จ กรุณาเปิดใบรับสินค้าใหม่';
+  }
+  $('receiveItems').querySelector('[data-field="sku"]')?.focus();
 }
 
-function syncReceiveProduct() {
-  const value = $('rSku').value.trim();
-  const product = receiveProducts.find(product => product.sku === value || (product.barcode && product.barcode === value));
-  $('rProduct').value = product?.sku || '';
-}
-
-async function loadReceiveSuppliers() {
+async function loadReceiveSuppliers(loadId) {
   $('rSupplier').innerHTML = '<option value="">ไม่ระบุผู้ขาย</option>';
   $('rSupplier').disabled = true;
   $('receiveSupplierHint').textContent = 'กำลังโหลดผู้ขาย...';
   try {
     const suppliers = await api('/api/suppliers');
+    if (loadId !== receiveFormLoadId) return;
     $('rSupplier').innerHTML += (suppliers || []).map(x => `<option value="${esc(x.code)}">${esc(x.code)} - ${esc(x.name)}</option>`).join('');
     $('rSupplier').disabled = false;
     $('receiveSupplierHint').textContent = suppliers?.length ? '' : 'ยังไม่มีผู้ขาย เพิ่มได้ที่ Master Data > Supplier';
@@ -259,6 +442,7 @@ async function loadReceiveSuppliers() {
 }
 
 function showReceiveHistory(message = '') {
+  $('receiveDetail').classList.add('hidden');
   $('receiveForm').classList.add('hidden');
   $('receiveHistory').classList.remove('hidden');
   $('pageSub').textContent = 'ประวัติการรับสินค้า';
@@ -267,12 +451,31 @@ function showReceiveHistory(message = '') {
   return loadReceiveHistory();
 }
 
-const receivePageSize = 5;
+const receivePageSize = 10;
 let receivePage = 1, receiveRows = [], receiveLoadId = 0;
-const receiveHeaders = ['วันที่รับ','เอกสารอ้างอิง','ผู้ขาย','SKU','สินค้า','คลังสินค้า','Location','จำนวน','หน่วย','Lot / Batch','ผู้รับ'];
+const receiveHeaders = ['วันที่รับ','เอกสารอ้างอิง','ผู้ขาย','รายการสินค้า','จำนวนรับรวม','ผู้รับ','ดำเนินการ'];
 
-function receiveCells(x) {
-  return [dateFmt(x.created_at), x.reference || '-', x.supplier_code ? x.supplier_code + ' - ' + x.supplier_name : '-', x.product?.sku || '-', x.product?.name || '-', x.location?.warehouse_code || '-', x.location?.code || '-', fmt(x.qty), x.product?.unit || '-', x.lot_no || '-', x.created_by || '-'];
+function groupReceipts(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.receipt_id || (row.reference
+      ? JSON.stringify([row.reference, row.created_at?.slice(0, 10), row.supplier_code, row.created_by, row.reason_code, row.note])
+      : 'row:' + row.id);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return Array.from(groups.values(), lines => {
+    const header = lines[0];
+    lines.sort((a, b) => (a.receipt_line || 0) - (b.receipt_line || 0));
+    const totals = new Map();
+    for (const line of lines) {
+      const unit = line.receive_unit || line.product?.unit || 'ไม่ระบุหน่วย';
+      totals.set(unit, (totals.get(unit) || 0) + Number(line.receive_qty ?? line.qty));
+    }
+    const total = Array.from(totals, ([unit, qty]) => fmt(qty) + ' ' + unit).join(', ');
+    const supplier = [header.supplier_code, header.supplier_name].filter(Boolean).join(' - ') || '-';
+    return {header, lines, total, supplier};
+  });
 }
 
 
@@ -284,9 +487,9 @@ async function loadReceiveHistory() {
   receiveRows = [];
   target.textContent = 'กำลังโหลดประวัติการรับสินค้า...';
   try {
-    const rows = await api('/api/movements?type=IN');
+    const rows = await historyData('receiveTable', '/api/movements?type=IN&documents=1');
     if (loadId !== receiveLoadId) return;
-    receiveRows = rows || [];
+    receiveRows = groupReceipts(rows || []);
     renderReceivePage();
   } catch (e) {
     if (loadId !== receiveLoadId) return;
@@ -295,14 +498,49 @@ async function loadReceiveHistory() {
 }
 
 function renderReceivePage() {
-  renderSearchTable('receiveTable', table(receiveHeaders, receiveRows.map(x =>
-    `<tr>${receiveCells(x).map((value, index) => `<td${index === 0 ? ` data-search-date="${dateSearchValue(x.created_at)}"` : ''}>${esc(value)}</td>`).join('')}</tr>`
-  )), {page: receivePage, pageSize: receivePageSize, onPage: page => { receivePage = page; }});
+  const rows = receiveRows.map(({header, lines, total, supplier}, index) => {
+    const keywords = lines.flatMap(x => [x.product?.sku, x.product?.name, x.product?.barcode,
+      x.location?.warehouse_code, x.location?.code, x.lot_no]).join(' ');
+    return `<tr><td data-search-date="${dateSearchValue(header.created_at)}">${dateFmt(header.created_at)}</td>
+      <td>${esc(header.reference || '-')}${header.reversed_by ? ' · กลับรายการแล้ว' : ''}</td><td>${esc(supplier)}</td>
+      <td>${lines.length} รายการ<span hidden> ${esc(keywords)}</span></td>
+      <td>${esc(total)}</td><td>${esc(header.created_by || '-')}</td>
+      <td><button class="ghost" onclick="openReceiveDetail(${index}, this)">ดูรายละเอียด</button></td></tr>`;
+  });
+  renderSearchTable('receiveTable', table(receiveHeaders, rows),
+    {page: receivePage, pageSize: receivePageSize, onPage: page => { receivePage = page; }});
 }
 
-function changeReceivePage(direction) {
-  receivePage += direction;
-  renderReceivePage();
+let receiveDetailTrigger;
+function openReceiveDetail(index, trigger) {
+  const {header, lines, total, supplier} = receiveRows[index];
+  receiveDetailTrigger = trigger;
+  documentActions('receiveDocActions', 'ใบรับสินค้า', lines, showReceiveHistory);
+  const fields = [['เอกสารอ้างอิง', header.reference], ['วันที่รับ', dateFmt(header.created_at)],
+    ['ผู้ขาย', supplier], ['ผู้รับ', header.created_by], ['Reason Code', header.reason_code], ['จำนวนรับรวม', total]];
+  if (header.note) fields.push(['หมายเหตุ', header.note]);
+  $('receiveSummary').innerHTML = fields.map(([label, value]) =>
+    `<div><small>${label}</small><div>${esc(value || '-')}</div></div>`).join('');
+  $('receiveDetailCount').textContent = `รายการสินค้า (${lines.length} รายการ)`;
+  $('receiveDetailTable').innerHTML = table(
+    ['#','SKU','Barcode','สินค้า','คลังสินค้า','Location','จำนวนรับ','หน่วยรับ','อัตราแปลง','เข้าสต็อก','Lot / Batch','วันผลิต','วันหมดอายุ'],
+    lines.map((x, i) => {
+      const cells = [i + 1, x.product?.sku, x.product?.barcode, x.product?.name, x.location?.warehouse_code,
+        x.location?.code, fmt(x.receive_qty ?? x.qty), x.receive_unit || x.product?.unit, x.unit_factor || 1,
+        fmt(x.qty) + ' ' + (x.base_unit || x.product?.unit || ''), x.lot_no, dFmt(x.mfg_date), dFmt(x.exp_date)];
+      return `<tr>${cells.map(value => `<td>${esc(value || '-')}</td>`).join('')}</tr>`;
+    }));
+  $('receiveHistory').classList.add('hidden');
+  $('receiveDetail').classList.remove('hidden');
+  $('pageSub').textContent = 'รายละเอียดใบรับสินค้า';
+  $('receiveBack').focus();
+}
+
+function closeReceiveDetail() {
+  $('receiveDetail').classList.add('hidden');
+  $('receiveHistory').classList.remove('hidden');
+  $('pageSub').textContent = 'ประวัติการรับสินค้า';
+  receiveDetailTrigger?.focus();
 }
 let issueInventory = [], issueLots = [], issueLoading = false, issueSaving = false, issueLoadId = 0;
 
@@ -341,20 +579,35 @@ function updateIssueLocations() {
   updateIssueItems();
 }
 
-function updateIssueItems() {
+function availableIssueStock() {
+  return issueInventory.filter(x => x.location.code === $('iLoc').value && Number(x.qty) > 0);
+}
+
+function filterIssueProducts(product) {
+  const products = stockProducts(availableIssueStock());
+  const matches = product ? [product] : matchProducts(products, $('iSku').value);
+  updateIssueItems(new Set(matches.map(p => p.sku)));
+}
+
+function updateIssueItems(skus = null) {
+  if (!skus) $('iSku').value = '';
+  const previous = issueChoiceKey;
   issueChoices = [];
-  for (const stock of issueInventory.filter(x => x.location.code === $('iLoc').value && Number(x.qty) > 0)) {
+  for (const stock of availableIssueStock()) {
+    if (skus && !skus.has(stock.product.sku)) continue;
     const lots = issueLots.filter(x => x.product_id === stock.product_id && x.location_id === stock.location_id && Number(x.qty) > 0).sort((a,b) => (a.exp_date || '9999').localeCompare(b.exp_date || '9999'));
     for (const lot of lots) issueChoices.push({key: lot.id, stock, lot: lot.lot_no, expiry: lot.exp_date, qty: Math.min(Number(stock.qty),Number(lot.qty))});
     const untracked = Number(stock.qty) - lots.reduce((sum,x) => sum + Number(x.qty),0);
     if (untracked > 0) issueChoices.push({key: stock.id, stock, lot: '', expiry: null, qty: untracked});
   }
   if (!issueChoices.some(x => x.key === issueChoiceKey)) issueChoiceKey = issueChoices.length === 1 ? issueChoices[0].key : '';
+  if (issueChoiceKey !== previous) { $('iQty').value = '1'; issueDirty = false; }
   $('issueItems').innerHTML = !$('iLoc').value ? '<p>เลือก Location เพื่อดูสินค้าที่เบิกได้</p>' : table(['เลือก','สินค้า','Lot','หมดอายุ','คงเหลือ'], issueChoices.map((x,i) => `<tr><td><input type="radio" name="issueChoice" aria-label="${esc(x.stock.product.sku + ' ' + (x.lot || 'ไม่ระบุ Lot'))}" ${x.key === issueChoiceKey ? 'checked' : ''} onchange="selectIssueItem(${i})" style="width:auto"></td><td>${esc(x.stock.product.sku)}<br>${esc(x.stock.product.name)}</td><td>${esc(x.lot || 'ไม่มี Lot')}</td><td data-search-date="${dateSearchValue(x.expiry)}">${dFmt(x.expiry)}</td><td>${fmt(x.qty)} ${esc(x.stock.product.unit)}</td></tr>`));
   updateIssueAvailable();
 }
 
 function selectIssueItem(index) {
+  issueDirty = true;
   issueChoiceKey = issueChoices[index]?.key || '';
   $('iQty').value = '1';
   updateIssueAvailable();
@@ -368,58 +621,78 @@ function updateIssueAvailable() {
   $('iQty').max = String(item?.qty || 0);
   $('iQty').disabled = !item || issueLoading || issueSaving;
   $('iLoc').disabled = issueLoading || issueSaving || !issueInventory.some(x => Number(x.qty)>0);
+  $('iSku').disabled = $('iSkuScan').disabled = issueLoading || issueSaving || !$('iLoc').value;
   document.querySelectorAll('[name="issueChoice"]').forEach(x => x.disabled = issueLoading || issueSaving);
+  $('issueAdd').disabled = issueLoading || issueSaving || !item;
   $('issueSubmit').disabled = issueLoading || issueSaving;
-  $('issueSubmit').textContent = issueSaving ? 'กำลังบันทึก...' : issueLoading ? 'กำลังโหลดสต็อก...' : 'ยืนยันเบิกสินค้า';
+  $('issueSubmit').textContent = issueSaving ? 'กำลังบันทึก...' : issueLoading ? 'กำลังโหลดสต็อก...' : issueLines.length ? 'ยืนยันเบิก ' + issueLines.length + ' รายการ' : 'ยืนยันเบิกสินค้า';
   $('issueAvailable').textContent = issueLoading ? 'กำลังโหลด Inventory...' : !issueInventory.some(x => Number(x.qty)>0) ? 'ไม่มีสินค้าคงเหลือให้เบิก' : !item ? 'เลือก Location และรายการสินค้าเพื่อเบิก' : `เบิกได้สูงสุด ${fmt(item.qty)} ${item.stock.product.unit}${valid ? '' : ' — ระบุจำนวนมากกว่า 0 และไม่เกินยอดคงเหลือ'}`;
   $('issueSummary').textContent = item ? `${item.stock.product.name} • ${item.stock.location.code} • Lot: ${item.lot || '-'} • จำนวน ${fmt(qty)} ${item.stock.product.unit}` : '';
   if (item) $('issueSummary').textContent += $('iPurpose').value === 'CUSTOMER' ? ' • ลูกค้า: ' + ($('iCustomer').value ? $('iCustomer').selectedOptions[0].textContent : 'ยังไม่ได้เลือก') : ' • เบิกใช้ภายใน';
 }
 
+let issueLines = [], issueDirty = false;
+function renderIssueCart() {
+  $('issueCart').innerHTML = issueLines.length ? table(['SKU','สินค้า','Location','Lot','จำนวน','หน่วย','จัดการ'],
+    issueLines.map((x,i) => `<tr><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td>${esc(x.location_code)}</td>
+      <td>${esc(x.lot_no || '-')}</td><td>${countNumber(x.qty)}</td><td>${esc(x.unit)}</td>
+      <td><button class="mini danger" onclick="issueLines.splice(${i},1);renderIssueCart()">ลบ</button></td></tr>`)) : '';
+  $('issueSubmit').textContent = issueLines.length ? `ยืนยันเบิก ${issueLines.length} รายการ` : 'ยืนยันเบิกสินค้า';
+}
+
+function addIssueLine() {
+  if (issueLoading || issueSaving) return false;
+  const item = selectedIssueItem(), qty = $('iQty').valueAsNumber;
+  const fail = message => {
+    $('issueMsg').className = 'msg error';
+    $('issueMsg').textContent = message;
+    return false;
+  };
+  if (!item) return fail('กรุณาเลือก Location สินค้า และ Lot ที่ต้องการเบิก');
+  const previous = issueLines.find(x => x.key === item.key);
+  if (!Number.isFinite(qty) || qty <= 0 || (previous?.qty || 0) + qty > item.qty)
+    return fail('ตรวจสอบจำนวนเบิก รวมในเอกสารได้ไม่เกิน ' + countNumber(item.qty) + ' ' + item.stock.product.unit);
+  if (previous) previous.qty += qty;
+  else issueLines.push({key: item.key, sku: item.stock.product.sku, name: item.stock.product.name,
+    unit: item.stock.product.unit, location_code: item.stock.location.code, qty, lot_no: item.lot});
+  $('issueMsg').textContent = '';
+  issueChoiceKey = '';
+  $('iQty').value = '';
+  $('iSku').value = '';
+  updateIssueItems();
+  issueChoiceKey = '';
+  document.querySelectorAll('[name="issueChoice"]').forEach(r => r.checked = false);
+  updateIssueAvailable();
+  renderIssueCart();
+  $('iSku').focus();
+  return true;
+}
+
 async function submitIssue() {
   if (issueSaving || issueLoading) return;
-  const item = selectedIssueItem(), qty = Number($('iQty').value);
-  let error = '', field = $('iLoc');
-  if (!issueInventory.some(x => Number(x.qty) > 0)) error = 'ไม่มีสินค้าคงเหลือให้เบิก กรุณา Refresh เพื่อตรวจสอบสต็อกอีกครั้ง';
-  else if (!$('iLoc').value) error = 'กรุณาเลือก Location ที่ต้องการเบิกสินค้า';
-  else if (!item) {
-    error = 'กรุณาเลือกรายการสินค้า / Lot ที่ต้องการเบิก';
-    field = document.querySelector('[name="issueChoice"]') || $('iLoc');
-  } else if (!$('iQty').value.trim() || !Number.isFinite(qty) || qty <= 0) {
-    error = 'กรุณาระบุจำนวนที่ต้องการเบิกเป็นตัวเลขมากกว่า 0';
-    field = $('iQty');
-  } else if (qty > item.qty) {
-    error = `จำนวนเบิกเกินยอดคงเหลือ เบิกได้สูงสุด ${fmt(item.qty)} ${item.stock.product.unit}`;
-    field = $('iQty');
-  }
-  if (!error && $('iPurpose').value === 'CUSTOMER' && !$('iCustomer').value) {
-    error = 'กรุณาเลือกลูกค้าสำหรับการเบิกส่งลูกค้า';
-    field = $('iCustomer');
-  }
-  if (error) { error = validationMessage(error);
+  const purpose = $('iPurpose').value;
+  const customer = purpose === 'CUSTOMER' ? $('iCustomer').value : '';
+  if (purpose === 'CUSTOMER' && !customer) {
     $('issueMsg').className = 'msg error';
-    $('issueMsg').textContent = error;
-    alert(error);
-    field.focus();
+    $('issueMsg').textContent = 'กรุณาเลือกลูกค้า';
+    $('iCustomer').focus();
     return;
   }
-  $('issueMsg').textContent = '';
-  if (!confirm('ยืนยันเบิกสินค้า?\n' + $('issueSummary').textContent)) return;
-  const body = {sku: item.stock.product.sku, location_code: item.stock.location.code, qty, lot_no: item.lot, reference: $('iRef').value.trim(), reason_code: 'ISS', note: $('iNote').value.trim()};
-  body.issue_purpose = $('iPurpose').value;
-  body.customer_code = body.issue_purpose === 'CUSTOMER' ? $('iCustomer').value : '';
+  if ((!issueLines.length || selectedIssueItem() && issueDirty) && !addIssueLine()) return;
+  if (!confirm('ยืนยันเบิกสินค้าตามรายการในตาราง ' + issueLines.length + ' รายการ?')) return;
+  const body = {items: issueLines.map(({sku,location_code,qty,lot_no}) => ({sku,location_code,qty,lot_no})),
+    reference: $('iRef').value.trim(), reason_code:'ISS', note:$('iNote').value.trim(), issue_purpose:purpose, customer_code:customer};
   issueSaving = true;
+  $('issueForm').inert = true;
   updateIssueAvailable();
   try {
-    await postAction('/api/issue', body, 'issueMsg');
-    await showIssueHistory('เบิกสินค้าเรียบร้อยแล้ว');
-    $('iQty').value = '1';
-    await loadIssueInventory();
+    const result = await postAction('/api/issue', body, 'issueMsg');
+    await showIssueHistory('บันทึกใบเบิก ' + result.reference + ' แล้ว');
   } catch (e) {
-    alert('ไม่สามารถเบิกสินค้าได้: ' + e.message);
-    await loadIssueInventory();
+    $('issueMsg').textContent = e.message;
   } finally {
     issueSaving = false;
+    $('issueForm').inert = false;
     updateIssueAvailable();
   }
 }
@@ -434,7 +707,7 @@ async function loadIssueHistory() {
   issueRows = [];
   target.textContent = 'กำลังโหลดประวัติการเบิกสินค้า...';
   try {
-    const rows = await api('/api/movements?type=OUT');
+    const rows = await historyData('issueTable', '/api/movements?type=OUT&documents=1');
     if (loadId !== issueHistoryLoadId) return;
     issueRows = rows || [];
     renderIssuePage();
@@ -445,10 +718,7 @@ async function loadIssueHistory() {
 }
 
 function renderIssuePage() {
-  renderSearchTable('issueTable', table(
-      ['วันที่เบิก','เอกสารอ้างอิง','ลูกค้า','SKU','สินค้า','คลังสินค้า','Location','จำนวน','หน่วย','Lot / Batch','ผู้เบิก'],
-      issueRows.map(x => `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.reference || '-')}</td><td>${esc(x.customer_code ? x.customer_code + ' - ' + x.customer_name : x.issue_purpose === 'INTERNAL' ? 'เบิกใช้ภายใน' : '-')}</td><td>${esc(x.product?.sku || '-')}</td><td>${esc(x.product?.name || '-')}</td><td>${esc(x.location?.warehouse_code || '-')}</td><td>${esc(x.location?.code || '-')}</td><td>${fmt(x.qty)}</td><td>${esc(x.product?.unit || '-')}</td><td>${esc(x.lot_no || '-')}</td><td>${esc(x.created_by || '-')}</td></tr>`)
-    ), {page: issuePage, pageSize: issuePageSize, onPage: page => { issuePage = page; }});
+  renderMovementDocuments('issueTable', issueRows, issuePage, issuePageSize, page => { issuePage = page; }, 'ใบเบิกสินค้า', showIssueHistory);
 }
 
 function changeIssuePage(direction) {
@@ -457,6 +727,14 @@ function changeIssuePage(direction) {
 }
 async function openIssueForm() {
   if (issueSaving) return;
+  issueLines = [];
+  issueDirty = false;
+  $('iQty').oninput = () => { issueDirty = true; updateIssueAvailable(); };
+  renderIssueCart();
+  productSearch($('iSku'), () => stockProducts(availableIssueStock()), filterIssueProducts, product => {
+    filterIssueProducts(product);
+    if (selectedIssueItem()) { issueDirty = true; $('iQty').focus(); }
+  });
   issueChoiceKey = '';
   issueChoices = [];
   $('iLoc').value = '';
@@ -507,6 +785,7 @@ function showIssueHistory(message = '') {
   return loadIssueHistory();
 }
 let countLots = [], countInventory = [], countLocations = [], countProducts = [], countLoading = false, countSaving = false, countLoadId = 0;
+let countLines = [];
 
 async function loadCountInventory() {
   const loadId = ++countLoadId;
@@ -549,9 +828,134 @@ function countProductOptions() {
 
 function renderCountProducts() {
   const selected = $('cSku').value, products = countProductOptions();
-  $('cSku').innerHTML = '<option value="">เลือกสินค้า</option>' + products.map(x => `<option value="${esc(x.sku)}">${esc(x.sku)} - ${esc(x.name)}</option>`).join('');
-  $('cSku').value = products.some(x => x.sku === selected) ? selected : products.length === 1 ? products[0].sku : '';
+  chooseCountProduct(products.find(x => x.sku === selected) || (products.length === 1 ? products[0] : null), false);
+}
+
+function chooseCountProduct(product, focus = true) {
+  $('cSku').value = product?.sku || '';
+  $('cScan').value = product ? `${product.sku} - ${product.name}` : '';
   renderCountLots();
+  if (focus && product) $('cQty').focus();
+}
+
+function matchProducts(products, text) {
+  const query = text.trim().toLocaleLowerCase();
+  return products.filter(p => !query || [p.sku, p.name, p.barcode]
+    .some(value => value?.toLocaleLowerCase().includes(query)));
+}
+
+function exactProduct(products, text) {
+  const value = text.trim();
+  return value && (products.find(p => p.sku === value) || products.find(p => p.barcode === value));
+}
+
+function stockProducts(rows) {
+  return [...new Map(rows.filter(x => x.product?.sku).map(x => [x.product.sku, x.product])).values()];
+}
+
+// Use a single floating list so the receipt grid's scrolling container cannot clip it.
+function productSearch(input, source, changed, picked, selected = () => false) {
+  if (input.dataset.productSearch) return;
+  input.dataset.productSearch = 'true';
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-controls', 'productOptions');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  let list = $('productOptions');
+  if (!list) {
+    list = document.createElement('div');
+    list.id = 'productOptions';
+    list.hidden = true;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'ผลการค้นหาสินค้า');
+    list.onmousedown = event => event.preventDefault();
+    document.body.append(list);
+    const reposition = event => {
+      if (list.hidden || event.target === list) return;
+      const active = document.activeElement;
+      if (active?.dataset.productSearch) position(active);
+      else list.hidden = true;
+    };
+    window.addEventListener('scroll', reposition, true);
+    window.addEventListener('resize', reposition);
+  }
+  function position(field) {
+    const rect = field.getBoundingClientRect();
+    const width = Math.min(Math.max(300, rect.width), innerWidth - 20);
+    const below = innerHeight - rect.bottom;
+    const above = below < 180 && rect.top > below;
+    Object.assign(list.style, {
+      width: width + 'px', left: Math.min(rect.left, innerWidth - width - 10) + 'px',
+      top: above ? 'auto' : rect.bottom + 3 + 'px',
+      bottom: above ? innerHeight - rect.top + 3 + 'px' : 'auto',
+      maxHeight: Math.min(240, (above ? rect.top : below) - 10) + 'px'
+    });
+  }
+  let matches = [], highlight = -1;
+  function close() {
+    list.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    highlight = -1;
+  }
+  function choose(product) {
+    close();
+    input.value = product.sku;
+    picked(product);
+  }
+  function show(all = false) {
+    matches = matchProducts(source(), all ? '' : input.value);
+    highlight = -1;
+    input.removeAttribute('aria-activedescendant');
+    list.innerHTML = matches.map((p, i) =>
+      `<div id="productOption${i}" role="option" data-index="${i}" aria-selected="false"><b>${esc(p.sku)}</b> · ${esc(p.name)}</div>`
+    ).join('') || '<div role="status">ไม่พบสินค้า</div>';
+    list.onclick = event => {
+      const option = event.target.closest('[data-index]');
+      if (option) choose(matches[option.dataset.index]);
+    };
+    position(input);
+    list.hidden = false;
+    list.scrollTop = 0;
+    input.setAttribute('aria-expanded', 'true');
+  }
+  input.onfocus = () => {
+    const all = !!(selected() || exactProduct(source(), input.value));
+    if (all) input.select();
+    show(all);
+  };
+  input.onclick = () => { if (list.hidden) show(!!selected()); };
+  input.onblur = close;
+  input.oninput = () => {
+    const exact = exactProduct(source(), input.value);
+    if (exact && document.activeElement !== input) return choose(exact);
+    changed(exact || null);
+    if (document.activeElement === input) show();
+  };
+  input.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const match = matches[highlight] || selected() || exactProduct(source(), input.value)
+        || (matches.length === 1 && matches[0]);
+      if (match) choose(match);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) show(!!selected());
+      if (!matches.length) return;
+      if (highlight >= 0) list.children[highlight].setAttribute('aria-selected', 'false');
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      if (highlight < 0 && step < 0) highlight = 0;
+      highlight = (highlight + step + matches.length) % matches.length;
+      const option = list.children[highlight];
+      option.setAttribute('aria-selected', 'true');
+      input.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({block: 'nearest'});
+    }
+  };
 }
 
 function renderCountLots() {
@@ -582,37 +986,121 @@ function updateCountPreview() {
   $('cMode').disabled = busy;
   $('cLot').disabled = busy || !selection;
   $('cLoc').disabled = busy || $('cLoc').options.length <= 1;
-  $('cSku').disabled = busy || !countProductOptions().length;
   $('cQty').disabled = busy || !selection;
-  $('countSubmit').disabled = busy;
+  $('cScan').disabled = $('countScan').disabled = busy || !$('cLoc').value;
+  $('countAdd').disabled = busy || !selection;
+  $('countSubmit').disabled = busy || (!countLines.length && !raw.trim());
   $('countSubmit').textContent = countLoading ? 'กำลังโหลด...' : countSaving ? 'กำลังบันทึก...' : 'บันทึกผลตรวจนับ';
   $('countSystem').textContent = selection ? `ยอดในระบบ ${fmt(selection.qty)} ${selection.product.unit}` : !$('cLoc').value ? 'เลือก Location เพื่อเริ่มตรวจนับ (รวมรายการที่ยอดเป็น 0)' : 'ไม่มีสินค้าที่เลือกได้ในรูปแบบนี้ หรือยังไม่ได้เลือกสินค้า';
   $('countDifference').textContent = !selection || !raw.trim() ? '' : !Number.isFinite(qty) || qty < 0 ? 'กรุณาระบุจำนวนตั้งแต่ 0 ขึ้นไป' : `ผลต่าง ${fmt(qty - selection.qty)} ${selection.product.unit} — ${qty === selection.qty ? 'ยอดตรงกับระบบ' : 'ต้องขออนุมัติปรับยอดก่อนเปลี่ยนสต็อก'}`;
 }
 
+function countError(message, field) {
+  $('stockCountMsg').className = 'msg error';
+  $('stockCountMsg').textContent = message;
+  field?.focus();
+  return false;
+}
+
+function addCountLine() {
+  if (countLoading || countSaving) return false;
+  const selection = countSelection();
+  if (!selection) return countError('กรุณาเลือก Location และสินค้า', $('cLoc').value ? $('cScan') : $('cLoc'));
+  const {product, location, qty} = selection;
+  const counted = $('cQty').valueAsNumber;
+  const lot = $('cLot').value;
+  if (!Number.isFinite(counted) || counted < 0) return countError('กรุณากรอกจำนวนตั้งแต่ 0 ขึ้นไป', $('cQty'));
+  if (countLines.some(x => x.product.id === product.id && x.location.id === location.id &&
+      (!lot || !x.lot_no || x.lot_no === lot))) {
+    return countError('ตรวจนับซ้ำ หรือเลือกยอดรวมและราย Lot ของสินค้าเดียวกันใน Location นี้แล้ว', $('cLot'));
+  }
+  if (!lot && counted !== qty && countLots.some(x => x.product_id === product.id && x.location_id === location.id && x.qty > 0)) {
+    return countError('ยอดต่างจากระบบ กรุณาเลือก Lot ที่ตรวจนับ', $('cLot'));
+  }
+  countLines.push({product, location, unit: product.unit, lot_no: lot, system_qty: qty, counted_qty: counted, difference: counted - qty});
+  $('stockCountMsg').textContent = '';
+  renderCountLines();
+  chooseCountProduct(null, false);
+  $('cScan').focus();
+  return true;
+}
+
+function removeCountLine(index) {
+  if (countSaving) return;
+  countLines.splice(index, 1);
+  renderCountLines();
+  updateCountPreview();
+}
+
+function countTotals(lines) {
+  const different = lines.filter(x => x.difference !== 0).length;
+  return `${lines.length} รายการ · ตรงกัน ${lines.length - different} · มีผลต่าง ${different}`;
+}
+
+function countNumber(value) {
+  return Number(value).toLocaleString(undefined, {maximumSignificantDigits: 15});
+}
+
+function countItemsTable(lines, detail = false) {
+  const headers = ['#','SKU','สินค้า','Location','Lot','หน่วย','ยอดในระบบ','นับได้จริง','ผลต่าง'];
+  if (detail) headers.push('สถานะ');
+  headers.push('ดำเนินการ');
+  return table(headers, lines.map((x, index) => {
+    const values = [index + 1, x.product?.sku, x.product?.name, x.location?.code, x.lot_no || '-',
+      x.unit || x.product?.unit, countNumber(x.system_qty), countNumber(x.counted_qty)];
+    const diff = x.difference;
+    const canReview = detail && x.adjustment_id && x.status === 'PENDING_APPROVAL' && ['ADMIN','SUPERVISOR'].includes(me?.role);
+    let actions = '-';
+    if (!detail) actions = `<button class="mini danger" onclick="removeCountLine(${index})">ลบ</button>`;
+    else if (canReview) actions = `<button class="mini" onclick="reviewCountLine(${index},'approve')">อนุมัติ</button>
+      <button class="mini danger" onclick="reviewCountLine(${index},'reject')">ปฏิเสธ</button>`;
+    return `<tr>${values.map(v => `<td>${esc(v)}</td>`).join('')}
+      <td class="${diff < 0 ? 'count-short' : diff > 0 ? 'count-over' : ''}">${diff > 0 ? '+' : ''}${countNumber(diff)}</td>
+      ${detail ? '<td>' + badge(x.status) + '</td>' : ''}<td>${actions}</td></tr>`;
+  }));
+}
+
+function renderCountLines() {
+  $('countLineSummary').textContent = countTotals(countLines);
+  $('countLineTable').innerHTML = countLines.length ? countItemsTable(countLines) : '<div class="empty">ยังไม่มีรายการตรวจนับ</div>';
+}
+
 async function submitStockCount() {
   if (countLoading || countSaving) return;
-  const selection = countSelection(), raw = $('cQty').value, qty = Number(raw);
-  let error = '', field = $('cLoc');
-  if (!$('cLoc').value) error = 'กรุณาเลือก Location ที่ต้องการตรวจนับ';
-  else if (!selection) { error = 'กรุณาเลือกสินค้าที่ต้องการตรวจนับ'; field = $('cSku'); }
-  else if (!raw.trim() || !Number.isFinite(qty) || qty < 0) { error = 'กรุณากรอกจำนวนที่นับได้จริงตั้งแต่ 0 ขึ้นไป'; field = $('cQty'); }
-  if (error) { error = validationMessage(error); $('stockCountMsg').className = 'msg error'; $('stockCountMsg').textContent = error; alert(error); field.focus(); return; }
-  if (!confirm(`ยืนยันผลตรวจนับ ${selection.product.name} ที่ ${selection.location.code}\nยอดในระบบ ${fmt(selection.qty)} / นับได้ ${fmt(qty)} / ผลต่าง ${fmt(qty-selection.qty)}\n${qty === selection.qty ? 'ยอดตรงกับระบบ' : 'ผลต่างจะส่งขออนุมัติปรับยอด'}`)) return;
+  if (($('cQty').value || $('cQty').validity.badInput || !countLines.length) && !addCountLine()) return;
+  if (!confirm('ยืนยันบันทึกใบตรวจนับ ' + countTotals(countLines) + '\nส่งรายการที่มีผลต่างให้อนุมัติแยกรายการ')) return;
+  const items = countLines.map(x => ({
+    sku: x.product.sku, location_code: x.location.code, lot_no: x.lot_no,
+    system_qty: x.system_qty, counted_qty: x.counted_qty
+  }));
   countSaving = true;
+  $('countForm').inert = true;
   updateCountPreview();
   try {
-    const result = await postAction('/api/stock-count', {sku:selection.product.sku, location_code:selection.location.code, counted_qty:qty, lot_no:$('cLot').value, reference:$('cRef').value.trim(), reason_code:$('cReason').value.trim()}, 'stockCountMsg');
-    await showCountHistory(result.data?.status === 'PENDING_APPROVAL' ? 'บันทึกผลตรวจนับแล้ว รออนุมัติปรับยอด' : 'บันทึกผลตรวจนับแล้ว ยอดตรงกับระบบ');
-    $('cRef').value = '';
-  } catch (e) { alert('ไม่สามารถบันทึกผลตรวจนับได้: ' + e.message); }
-  finally { countSaving = false; updateCountPreview(); }
+    const result = await postAction('/api/stock-count', {
+      items, reference: $('cRef').value.trim(), reason_code: $('cReason').value.trim()
+    }, 'stockCountMsg');
+    await showCountHistory(`บันทึกใบตรวจนับ ${result.document_no} แล้ว · ${countTotals(countLines)}`);
+  } catch (e) {
+    countError(e.message);
+  } finally {
+    countSaving = false;
+    $('countForm').inert = false;
+    updateCountPreview();
+  }
 }
 
 async function openCountForm() {
   if (countSaving) return;
+  productSearch($('cScan'), countProductOptions, product => {
+    $('cSku').value = product?.sku || '';
+    renderCountLots();
+  }, chooseCountProduct, () => countSelection()?.product);
+  countLines = [];
+  renderCountLines();
+  $('countAuthor').textContent = [me?.username || me?.name, new Date().toLocaleDateString('th-TH')].join(' · ');
   $('cMode').value = 'inventory';
-  ['cLoc','cSku','cLot','cQty','cRef'].forEach(id => $(id).value = '');
+  ['cLoc','cSku','cLot','cQty','cRef','cScan'].forEach(id => $(id).value = '');
   $('cReason').value = 'CNT';
   $('stockCountMsg').textContent = '';
   $('stockCountMsg').className = 'msg';
@@ -624,6 +1112,7 @@ async function openCountForm() {
 }
 
 function showCountHistory(message = '') {
+  $('countDetail').classList.add('hidden');
   $('countForm').classList.add('hidden');
   $('countHistory').classList.remove('hidden');
   $('pageSub').textContent = 'ประวัติการตรวจนับสินค้า';
@@ -641,9 +1130,9 @@ async function loadStockCounts() {
   countHistoryPage = 1;
   $('stockCountTable').textContent = 'กำลังโหลดประวัติการตรวจนับ...';
   try {
-    const rows = await api('/api/stock-counts');
+    const rows = await historyData('stockCountTable', '/api/stock-counts');
     if (loadId !== countHistoryLoadId) return;
-    countHistoryRows = rows || [];
+    countHistoryRows = groupCountDocuments(rows || []);
     renderCountHistory();
   } catch (e) {
     if (loadId !== countHistoryLoadId) return;
@@ -651,11 +1140,89 @@ async function loadStockCounts() {
   }
 }
 
-function renderCountHistory() {
-  renderSearchTable('stockCountTable', table(['วันที่นับ','เอกสาร','SKU','สินค้า','Location','Lot','ยอดในระบบ','นับได้จริง','ผลต่าง','สถานะ','ผู้ตรวจนับ'], countHistoryRows.map(x => `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.product?.name)}</td><td>${esc(x.location?.code)}</td><td>${esc(x.lot_no || "-")}</td><td>${fmt(x.system_qty)}</td><td>${fmt(x.counted_qty)}</td><td>${fmt(x.difference)}</td><td>${badge(x.status)}</td><td>${esc(x.created_by)}</td></tr>`)), {page: countHistoryPage, pageSize: countHistoryPageSize, onPage: page => { countHistoryPage = page; }});
+let activeCountDocument = null;
+
+function groupCountDocuments(rows) {
+  const documents = new Map();
+  for (const row of rows) {
+    if (!documents.has(row.document_no)) documents.set(row.document_no, []);
+    documents.get(row.document_no).push(row);
+  }
+  return Array.from(documents.values(), lines => lines.sort((a, b) => a.line_no - b.line_no));
 }
 
-function changeCountHistoryPage(direction) {
-  countHistoryPage += direction;
-  renderCountHistory();
+function countDocumentStatus(lines) {
+  if (lines.some(x => x.status === 'PENDING_APPROVAL')) return 'PENDING_APPROVAL';
+  if (lines.some(x => x.status === 'REJECTED')) return lines.some(x => x.status === 'COMPLETED') ? 'PARTIALLY_REJECTED' : 'REJECTED';
+  return 'COMPLETED';
+}
+
+function renderCountHistory() {
+  const rows = countHistoryRows.map((lines, index) => {
+    const header = lines[0];
+    const different = lines.filter(x => x.difference !== 0).length;
+    const keywords = lines.flatMap(x => [x.product?.sku, x.product?.name, x.product?.barcode, x.location?.code, x.lot_no]).join(' ');
+    return `<tr><td data-search-date="${dateSearchValue(header.created_at)}">${dateFmt(header.created_at)}</td>
+      <td>${esc(header.document_no)}</td><td>${lines.length}<span hidden> ${esc(keywords)}</span></td>
+      <td>${lines.length - different}</td><td>${different}</td><td>${badge(countDocumentStatus(lines))}</td>
+      <td>${esc(header.created_by)}</td><td><button class="ghost" onclick="openCountDetail(${index})">ดูรายละเอียด</button></td></tr>`;
+  });
+  renderSearchTable('stockCountTable', table(['วันที่นับ','เอกสาร','รายการสินค้า','ตรงกัน','มีผลต่าง','สถานะ','ผู้ตรวจนับ','ดำเนินการ'], rows),
+    {page: countHistoryPage, pageSize: countHistoryPageSize, onPage: page => { countHistoryPage = page; }});
+}
+
+function openCountDetail(index) {
+  activeCountDocument = countHistoryRows[index];
+  documentActions('countDocActions','ใบตรวจนับ',activeCountDocument);
+  $('countHistory').classList.add('hidden');
+  $('countDetail').classList.remove('hidden');
+  $('pageSub').textContent = 'รายละเอียดใบตรวจนับ';
+  $('countDetailMsg').textContent = '';
+  renderCountDetail();
+  $('countDetail').querySelector('button').focus();
+}
+
+function renderCountDetail() {
+  const lines = activeCountDocument;
+  const header = lines[0];
+  const fields = [['เลขที่เอกสาร', header.document_no], ['วันที่นับ', dateFmt(header.created_at)],
+    ['ผู้ตรวจนับ', header.created_by], ['เหตุผล', header.reason_code], ['สถานะ', countDocumentStatus(lines)],
+    ['ผลตรวจนับ', countTotals(lines)]];
+  $('countSummary').innerHTML = fields.map(([label, value]) =>
+    `<div><small>${label}</small><div>${esc(value || '-')}</div></div>`).join('');
+  $('countDetailTable').innerHTML = countItemsTable(lines, true);
+}
+
+function closeCountDetail() {
+  activeCountDocument = null;
+  $('countDetail').classList.add('hidden');
+  $('countHistory').classList.remove('hidden');
+  $('pageSub').textContent = 'ประวัติการตรวจนับสินค้า';
+}
+
+async function reviewCountLine(index, action) {
+  const lines = activeCountDocument;
+  const line = lines[index];
+  const verb = action === 'approve' ? 'อนุมัติปรับสต็อก' : 'ปฏิเสธการปรับสต็อก';
+  if (!confirm(`${verb} ${line.product.sku} · ${line.location.code} · Lot ${line.lot_no || '-'}\n${countNumber(line.system_qty)} → ${countNumber(line.counted_qty)} ${line.unit || line.product.unit}`)) return;
+  $('countDetailTable').inert = true;
+  const message = $('countDetailMsg');
+  try {
+    await api('/api/adjustments/' + encodeURIComponent(line.adjustment_id) + '/' + action, {method:'POST'});
+    line.status = action === 'approve' ? 'COMPLETED' : 'REJECTED';
+    loadDashboard();
+    if (countHistoryRows.includes(lines)) renderCountHistory();
+    if (activeCountDocument === lines) {
+      renderCountDetail();
+      message.className = 'msg success';
+      message.textContent = verb + 'แล้ว';
+    }
+  } catch (e) {
+    if (activeCountDocument === lines) {
+      message.className = 'msg error';
+      message.textContent = e.message;
+    }
+  } finally {
+    $('countDetailTable').inert = false;
+  }
 }

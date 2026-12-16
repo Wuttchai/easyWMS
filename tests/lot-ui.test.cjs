@@ -21,6 +21,34 @@ function page() {
   return {context, $};
 }
 
+test('product search matches partial names, SKU and barcode without case sensitivity', () => {
+  const {context} = page();
+  context.products = [
+    {sku:'ABC-123', name:'นมสด', barcode:'980012'},
+    {sku:'DEF-456', name:'Orange Juice'}
+  ];
+  const search = query => context.matchProducts(context.products, query).map(p => p.sku);
+  assert.deepEqual(search('  bc-1 '), ['ABC-123']);
+  assert.deepEqual(search('มส'), ['ABC-123']);
+  assert.deepEqual(search('JUIC'), ['DEF-456']);
+  assert.deepEqual(search('800'), ['ABC-123']);
+  assert.deepEqual(search('missing'), []);
+  assert.deepEqual(search(''), ['ABC-123', 'DEF-456']);
+});
+
+test('transfer search only includes products at the selected source and deduplicates SKUs', () => {
+  const {context, $} = page();
+  vm.runInContext(`transferInventory = [
+    {location:{code:'A'}, product:{sku:'P1'}},
+    {location:{code:'B'}, product:{sku:'P1'}},
+    {location:{code:'B'}, product:{sku:'P2'}}
+  ]`, context);
+  assert.equal(context.transferProducts().length, 2);
+  $('tFrom').value = 'A';
+  assert.equal(context.transferProducts().length, 1);
+  assert.equal(context.transferProducts()[0].sku, 'P1');
+});
+
 test('count preview uses the selected lot balance including zero', () => {
   const {context, $} = page();
   assert.equal(vm.runInContext('countSelection().qty', context), 12);

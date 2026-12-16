@@ -4,7 +4,16 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/joho/godotenv"
 )
+
+func LoadDotEnv(path string) error {
+	if err := godotenv.Load(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("load environment file %q: %w", path, err)
+	}
+	return nil
+}
 
 func (c Config) Validate() error {
 	env := os.Getenv("APP_ENV")

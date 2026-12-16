@@ -3,7 +3,6 @@ package services
 import (
 	"easywms-demo-v3/internal/models"
 	"errors"
-	"fmt"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -32,7 +31,10 @@ func CreateAdjustment(db *gorm.DB, req AdjustmentRequest) (*models.Adjustment, e
 	}
 	doc := req.Reference
 	if doc == "" {
-		doc = fmt.Sprintf("ADJ-%s-%s", time.Now().Format("20060102-150405"), uuid.NewString())
+		doc, err = documentNumber(db, "ADJ")
+		if err != nil {
+			return nil, err
+		}
 	}
 	row := models.Adjustment{ID: uuid.New(), DocumentNo: doc, ProductID: p.ID, LocationID: l.ID, Qty: req.Qty, Direction: dir, ReasonCode: req.ReasonCode, Note: req.Note, Status: "PENDING", RequestedBy: req.RequestedBy}
 	row.LotNo = req.LotNo

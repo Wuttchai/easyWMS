@@ -27,20 +27,58 @@ func (h Handler) ImportProductsCSV(c *gin.Context) {
 		return
 	}
 	defer f.Close()
-	rows, err := readProductsCSV(f)
+	columns := map[string]bool{}
+	rows, err := parseProductsCSV(f, columns)
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockCatalog(tx); err != nil {
+			return err
+		}
 		for _, p := range rows {
-			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "sku"}}, DoUpdates: clause.AssignmentColumns([]string{"name", "barcode", "unit", "category_code", "storage_type", "min_stock", "updated_at"})}).Create(&p).Error; err != nil {
+			var old models.Product
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku=?", p.SKU).First(&old).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil {
+				p.ID, p.CreatedAt = old.ID, old.CreatedAt
+				if !columns["unit"] {
+					p.Unit = old.Unit
+				}
+				if !columns["barcode"] {
+					p.Barcode = old.Barcode
+				}
+				if !columns["category_code"] {
+					p.CategoryCode = old.CategoryCode
+				}
+				if !columns["storage_type"] {
+					p.StorageType = old.StorageType
+				}
+				if !columns["min_stock"] {
+					p.MinStock = old.MinStock
+				}
+				if err := checkUnit(tx, old, p); err != nil {
+					return err
+				}
+			}
+			if err := checkCodes(tx, p); err != nil {
+				return err
+			}
+			if err := tx.Omit(clause.Associations).Save(&p).Error; err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
+		var invalid catalogError
+		if errors.As(err, &invalid) {
+			c.JSON(400, gin.H{"error": invalid.Error()})
+			return
+		}
 		c.JSON(500, gin.H{"error": "import failed; no products were changed"})
 		return
 	}
@@ -48,6 +86,9 @@ func (h Handler) ImportProductsCSV(c *gin.Context) {
 }
 
 func readProductsCSV(input io.Reader) ([]models.Product, error) {
+	return parseProductsCSV(input, map[string]bool{})
+}
+func parseProductsCSV(input io.Reader, columns map[string]bool) ([]models.Product, error) {
 	r := csv.NewReader(input)
 	header, err := r.Read()
 	if err != nil {
@@ -60,6 +101,7 @@ func readProductsCSV(input io.Reader) ([]models.Product, error) {
 			return nil, fmt.Errorf("duplicate CSV column: %s", key)
 		}
 		indexes[key] = i
+		columns[key] = true
 	}
 	for _, key := range []string{"sku", "name"} {
 		if _, ok := indexes[key]; !ok {
