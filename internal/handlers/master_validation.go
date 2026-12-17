@@ -20,6 +20,9 @@ func requiredMasterFields(values ...*string) error {
 func (h Handler) validateMaster(value any) error {
 	switch row := value.(type) {
 	case *models.Product:
+		if !models.WholeQuantity(row.MaxStock) || row.MaxStock > 0 && row.MaxStock < row.MinStock {
+			return errors.New("ยอดสูงสุดต้องเป็นจำนวนเต็มตั้งแต่ขั้นต่ำขึ้นไป หรือ 0 เพื่อปิด")
+		}
 		row.Barcode = strings.TrimSpace(row.Barcode)
 		if err := requiredMasterFields(&row.SKU, &row.Name); err != nil {
 			return err

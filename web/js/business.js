@@ -28,6 +28,7 @@ function employeeMenus(){
   for(const name of ['WAREHOUSE','SUPERVISOR','ADMIN'])field.add(new Option(name,name));
   $('mf_role').replaceWith(field);
   menuSettings($('masterFields'),{});
+  $('masterFields').insertAdjacentHTML('beforeend','<label>คลังที่แก้ไขสต็อกได้ · คั่นรหัสด้วย , (ว่าง = ทุกคลัง)<input id="newWarehouseScope"></label>');
 }
 
 async function showAuditChanges(entry) {

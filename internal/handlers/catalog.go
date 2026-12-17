@@ -82,6 +82,12 @@ func (h Handler) saveProduct(c *gin.Context, p *models.Product, edit bool) {
 				return err
 			}
 			p.ID, p.CreatedAt = id, old.CreatedAt
+			if old.SerialTracked != p.SerialTracked {
+				var count int64
+				if tx.Model(&models.Inventory{}).Where("product_id=? AND qty>0", id).Count(&count).Error != nil || count > 0 {
+					return errors.New("เปลี่ยนการติดตาม Serial ได้เมื่อสต็อกเป็นศูนย์เท่านั้น")
+				}
+			}
 		}
 		if err := checkCodes(tx, *p); err != nil {
 			return err

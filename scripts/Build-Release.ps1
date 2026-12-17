@@ -1,4 +1,4 @@
-param([string]$Version = '1.0.0-rc2')
+param([string]$Version = '3.1.0-rc1')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^[0-9A-Za-z.-]+$') { throw 'Invalid version' }
 Push-Location (Split-Path $PSScriptRoot -Parent)
@@ -16,7 +16,7 @@ try {
     Copy-Item -LiteralPath 'docs' -Destination $stage -Recurse
     Copy-Item -LiteralPath 'PILOT.md','.env.production.example' -Destination $stage
     $scripts = New-Item -ItemType Directory -Path (Join-Path $stage 'scripts')
-    foreach ($script in 'Load-Env.ps1','Backup.ps1','Restore-Test.ps1','Register-Backup.ps1') {
+    foreach ($script in 'Load-Env.ps1','Backup.ps1','Restore-Test.ps1','Register-Backup.ps1','Stage-Update.ps1') {
         Copy-Item -LiteralPath (Join-Path 'scripts' $script) -Destination $scripts.FullName
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

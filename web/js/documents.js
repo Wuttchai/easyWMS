@@ -1,4 +1,4 @@
-// Drafts belong to the signed-in employee and this browser only.
+// Older local drafts remain available until migrated or posted.
 const forms = {
   receive: {open:openReceiveForm, url:'receive', fields:['rRef','rReason','rSupplier']},
   issue: {open:openIssueForm, url:'issue', fields:['iRef','iPurpose','iCustomer','iNote','iLoc','iSku','iQty']},
@@ -12,6 +12,7 @@ function resetDocumentSession(){
   currentDocument=null;
   historyControls.forEach(state=>{
     state.filter={};
+    state.owner=null;
     state.offset=0;
     state.prev.form.querySelectorAll('input').forEach(input=>{input.value='';input.min='';});
   });
@@ -75,23 +76,36 @@ function changedForm(){
   const d=currentDocument;
   return d && d.baseline!==undefined && d.baseline!==captureForm(d.kind);
 }
-function saveDraft() {
+async function saveDraft(auto=false) {
   const d=currentDocument;
-  if (!d || d.baseline===undefined) return;
+  if (!d || d.baseline===undefined || d.saving || editingLine || d.restoreFailed) return;
+  if(auto && (d.paused || !changedForm() || $(d.kind+'Form').inert)) return;
   try {
     const invalid=[...$(d.kind+'Form').querySelectorAll('input[type=number]:not([readonly])')].find(field=>
       field.validity.badInput || (field.value!=='' && (!Number.isSafeInteger(field.valueAsNumber) || field.valueAsNumber<Number(field.min))));
     if (invalid) {
+      if(auto)return;
       invalid.focus();
       documentNotice('กรุณาระบุจำนวนเต็มตั้งแต่ '+invalid.min+' ขึ้นไปก่อนบันทึกร่าง',true);
       return;
     }
     const saved=captureForm(d.kind);
-    localStorage.setItem(d.key,saved);
+    d.saving=true;
+    const title=$(forms[d.kind].fields[0]).value.trim().slice(0,120);
+    const result=await draftRequest(d.kind,d.row,{title,payload:saved});
+    if(currentDocument!==d)return;
+    d.row=result;
+    d.paused=false;
     d.baseline=saved;
     d.loaded=saved;
-    documentNotice('บันทึกร่างในเบราว์เซอร์นี้แล้ว · ยังไม่เปลี่ยนสต็อก');
-  } catch {documentNotice('บันทึกร่างไม่ได้ โปรดตรวจพื้นที่จัดเก็บ',true);}
+    clearLegacy(d);
+    refreshDrafts(d.kind);
+    draftButtons[d.kind].save.textContent='บันทึกร่าง ✓ '+new Date().toLocaleTimeString('th-TH');
+    if(!auto)documentNotice('บันทึกร่างแล้ว · ยังไม่เปลี่ยนสต็อก');
+  } catch(e) {
+    d.paused=true;
+    documentNotice('บันทึกร่างไม่ได้ · '+e.message,true);
+  } finally {d.saving=false;}
 }
 function restoreDraft(kind,saved) {
   const {fields,lines,choice,dirty}=JSON.parse(saved);
@@ -143,8 +157,9 @@ function restoreDraft(kind,saved) {
     if (fields[id] && !$(id).value) throw Error('ข้อมูลร่างบางส่วนเปลี่ยนไป กรุณาตรวจสอบ '+id);
   }
 }
-async function beginDocument(kind,resume=false) {
+async function beginDocument(kind,resume=null) {
   const d={kind,key:draftKey(kind)};
+  draftButtons[kind].save.textContent='บันทึกร่าง';
   $(kind+'Preview').hidden=true;
   endEdit(kind);
   currentDocument=d;
@@ -155,14 +170,16 @@ async function beginDocument(kind,resume=false) {
     if (currentDocument!==d) return;
     d.baseline=captureForm(kind);
     if (resume) {
-      const saved=localStorage.getItem(d.key);
+      const saved=resume.payload;
       if (saved) {
         restoreDraft(kind,saved);
+        if(resume.id)d.row=resume;
+        else d.legacy=saved;
         d.loaded=saved;
         d.baseline=captureForm(kind);
       }
     }
-  } catch(e) {documentNotice(e.message,true);}
+  } catch(e) {d.restoreFailed=true;documentNotice(e.message,true);}
   finally {form.inert=false;}
   if (currentDocument!==d) return;
   const canRead=['inventory','issue','transfer','stockcount'].some(hasMenu);
@@ -179,8 +196,9 @@ function finishDocument(url) {
   const d=currentDocument;
   if (!d || '/api/'+forms[d.kind].url!==url) return;
   currentDocument=null;
-  try {if (d.loaded && localStorage.getItem(d.key)===d.loaded) localStorage.removeItem(d.key);}
-  catch {documentNotice('บันทึกแล้ว แต่ลบร่างในเครื่องไม่ได้',true);}
+  clearLegacy(d);
+  refreshDrafts(d.kind);
+  refreshAlerts();
 }
 
 
@@ -350,20 +368,12 @@ for (const kind of Object.keys(forms)) {
   });
   const open=history.querySelector('button[data-create]');
   open.onclick=()=>beginDocument(kind);
-  open.insertAdjacentHTML('beforebegin','<button class="ghost">เปิดร่าง</button>');
-  open.previousElementSibling.onclick=()=>{
-    if (localStorage.getItem(draftKey(kind))) beginDocument(kind,true);
-    else documentNotice('ยังไม่มีร่างของเมนูนี้ในเบราว์เซอร์นี้');
-  };
+  open.insertAdjacentHTML('beforebegin','<button type="button" class="ghost">เปิดร่าง</button>');
+  open.previousElementSibling.onclick=()=>chooseDraft(kind);
   const submit=$(kind+'Submit');
   submit.insertAdjacentHTML('beforebegin','<button type="button" class="ghost">บันทึกร่าง</button>');
-  submit.previousElementSibling.onclick=()=>{
-    const d=currentDocument;
-    if(!d) return;
-    const prior=localStorage.getItem(d.key);
-    if(prior && prior!==d.loaded && !confirm('แทนที่ร่างเดิมในเมนูนี้?'))return;
-    saveDraft();
-  };
+  draftButtons[kind]={open:open.previousElementSibling,save:submit.previousElementSibling};
+  submit.previousElementSibling.onclick=()=>saveDraft();
   const preview=document.createElement('div');
   preview.id=kind+'Preview';
   preview.className='document-facts';
@@ -381,6 +391,12 @@ document.addEventListener('click',event=>{
   const d=currentDocument;
   if(!d) return;
   const btn=event.target.closest('button');
+  if(btn && (d.saving || d.restoreFailed) && (btn.id===d.kind+'Submit' || btn===draftButtons[d.kind].save)){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    documentNotice(d.saving?'กำลังบันทึกร่าง':'โหลดข้อมูลไม่ครบ กรุณากลับไปเปิดใหม่',true);
+    return;
+  }
   if(editingLine && btn?.id===d.kind+'Submit') {
     event.stopImmediatePropagation();
     documentNotice('กรุณาบันทึกหรือยกเลิกการแก้ไขรายการก่อน',true);

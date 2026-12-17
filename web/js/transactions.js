@@ -9,7 +9,16 @@ async function postAction(url,body,msgId) {
         throw new Error(`รายการที่ ${index+1} ต้องเป็นจำนวนเต็มตั้งแต่ ${count?0:1} ขึ้นไป`);
       }
     }
-    const d=await api(url,{method:'POST',body:JSON.stringify(body)});
+    const active=typeof currentDocument!=='undefined'&&currentDocument;
+    const headers={};
+    if(active && '/api/'+forms[active.kind].url===url){
+      if(active.saving||active.restoreFailed)throw Error('กรุณาตรวจสอบสถานะร่างก่อนบันทึก');
+      if(active.row){
+        headers['X-Draft-ID']=active.row.id;
+        headers['X-Draft-Revision']=String(active.row.revision);
+      }
+    }
+    const d=await api(url,{method:'POST',body:JSON.stringify(body),headers});
     finishDocument(url);
     m.className='msg success';
     m.textContent=(d.message||'บันทึกแล้ว')+' ✓';
@@ -738,7 +747,10 @@ function updateIssueItems(skus = null) {
   issueChoices = [];
   for (const stock of availableIssueStock()) {
     if (skus && !skus.has(stock.product.sku)) continue;
-    const lots = issueLots.filter(x => x.product_id === stock.product_id && x.location_id === stock.location_id && Number(x.qty) > 0).sort((a,b) => (a.exp_date || '9999').localeCompare(b.exp_date || '9999'));
+    const fifo=$('issueRotation')?.value==='FIFO';
+    const lots = issueLots.filter(x => x.product_id === stock.product_id && x.location_id === stock.location_id && Number(x.qty) > 0)
+      .sort((a,b)=>(fifo?0:(a.exp_date||'9999').localeCompare(b.exp_date||'9999')) ||
+        (a.received_at||'9999').localeCompare(b.received_at||'9999') || a.lot_no.localeCompare(b.lot_no));
     for (const lot of lots) issueChoices.push({key: lot.id, stock, lot: lot.lot_no, expiry: lot.exp_date, qty: Math.min(Number(stock.qty),Number(lot.qty))});
     const untracked = Number(stock.qty) - lots.reduce((sum,x) => sum + Number(x.qty),0);
     if (untracked > 0) issueChoices.push({key: stock.id, stock, lot: '', expiry: null, qty: untracked});

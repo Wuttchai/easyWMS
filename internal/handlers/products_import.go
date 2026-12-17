@@ -18,7 +18,7 @@ import (
 // Validate the whole file before writing; database failures roll back every row.
 func (h Handler) ImportProductsCSV(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20)
-	f, _, err := c.Request.FormFile("file")
+	f, header, err := c.Request.FormFile("file")
 	if c.Request.MultipartForm != nil {
 		defer c.Request.MultipartForm.RemoveAll()
 	}
@@ -28,7 +28,15 @@ func (h Handler) ImportProductsCSV(c *gin.Context) {
 	}
 	defer f.Close()
 	columns := map[string]bool{}
-	rows, err := parseProductsCSV(f, columns)
+	var input io.Reader = f
+	if strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
+		input, err = productSheet(f, header.Size)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	rows, err := parseProductsCSV(input, columns)
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -45,6 +53,10 @@ func (h Handler) ImportProductsCSV(c *gin.Context) {
 			}
 			if err == nil {
 				p.ID, p.CreatedAt = old.ID, old.CreatedAt
+				p.SerialTracked = old.SerialTracked
+				if !columns["max_stock"] {
+					p.MaxStock = old.MaxStock
+				}
 				if !columns["unit"] {
 					p.Unit = old.Unit
 				}
@@ -63,6 +75,9 @@ func (h Handler) ImportProductsCSV(c *gin.Context) {
 				if err := checkUnit(tx, old, p); err != nil {
 					return err
 				}
+			}
+			if p.MaxStock > 0 && p.MinStock > p.MaxStock {
+				return catalogError("ยอดขั้นต่ำเกินยอดสูงสุด")
 			}
 			if err := checkCodes(tx, p); err != nil {
 				return err
@@ -135,6 +150,12 @@ func parseProductsCSV(input io.Reader, columns map[string]bool) ([]models.Produc
 			return nil, fmt.Errorf("CSV row %d: duplicate SKU %s", line, p.SKU)
 		}
 		seen[p.SKU] = true
+		if raw := get("max_stock"); raw != "" {
+			p.MaxStock, err = strconv.ParseFloat(raw, 64)
+			if err != nil || !models.WholeQuantity(p.MaxStock) {
+				return nil, fmt.Errorf("row %d: max_stock ต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป", line)
+			}
+		}
 		if raw := get("min_stock"); raw != "" {
 			p.MinStock, err = strconv.ParseFloat(raw, 64)
 			if err != nil || !models.WholeQuantity(p.MinStock) {

@@ -29,6 +29,7 @@ func (h Handler) EditMaster(c *gin.Context) {
 		Name, Phone, Address, Email, Role string
 		Active                            *bool
 		Menus                             []string
+		WriteWarehouses                   []string `json:"write_warehouses"`
 	}
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil || c.ShouldBindJSON(&data) != nil || strings.TrimSpace(data.Name) == "" {
@@ -96,6 +97,21 @@ func (h Handler) EditMaster(c *gin.Context) {
 			}
 		} else if data.Role == "ADMIN" || data.Role != account.Role {
 			fields["menus"] = nil
+		}
+		if data.Role == "ADMIN" {
+			data.WriteWarehouses = []string{}
+		}
+		if data.WriteWarehouses != nil && !slices.Equal(data.WriteWarehouses, account.WriteWarehouses) {
+			if len(data.WriteWarehouses) > 0 {
+				var n int64
+				if h.DB.Model(&models.Warehouse{}).Where("code IN ?", data.WriteWarehouses).Count(&n).Error != nil || int(n) != len(data.WriteWarehouses) {
+					c.JSON(400, gin.H{"error": "รหัสคลังไม่ถูกต้องหรือซ้ำกัน"})
+					return
+				}
+			}
+			b, _ := json.Marshal(data.WriteWarehouses)
+			fields["write_warehouses"] = string(b)
+			changedMenus = true
 		}
 		if data.Role != account.Role || *data.Active != account.Active || changedMenus {
 			if id == caller.ID || protectLastAdmin(h.DB, account) != nil {

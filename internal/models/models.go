@@ -13,17 +13,19 @@ func ensureID(id *uuid.UUID) {
 }
 
 type Product struct {
-	ReceiveUnits []ProductReceiveUnit `gorm:"constraint:OnDelete:CASCADE" json:"receive_units,omitempty"`
-	ID           uuid.UUID            `gorm:"type:uuid;primaryKey" json:"id"`
-	SKU          string               `gorm:"uniqueIndex;not null" json:"sku"`
-	Name         string               `gorm:"not null" json:"name"`
-	Barcode      string               `gorm:"index" json:"barcode"`
-	Unit         string               `gorm:"not null;default:PCS" json:"unit"`
-	CategoryCode string               `gorm:"index" json:"category_code"`
-	StorageType  string               `gorm:"index" json:"storage_type"`
-	MinStock     float64              `gorm:"not null;default:0" json:"min_stock"`
-	CreatedAt    time.Time            `json:"created_at"`
-	UpdatedAt    time.Time            `json:"updated_at"`
+	MaxStock      float64              `gorm:"not null;default:0" json:"max_stock"`
+	SerialTracked bool                 `gorm:"not null;default:false" json:"serial_tracked"`
+	ReceiveUnits  []ProductReceiveUnit `gorm:"constraint:OnDelete:CASCADE" json:"receive_units,omitempty"`
+	ID            uuid.UUID            `gorm:"type:uuid;primaryKey" json:"id"`
+	SKU           string               `gorm:"uniqueIndex;not null" json:"sku"`
+	Name          string               `gorm:"not null" json:"name"`
+	Barcode       string               `gorm:"index" json:"barcode"`
+	Unit          string               `gorm:"not null;default:PCS" json:"unit"`
+	CategoryCode  string               `gorm:"index" json:"category_code"`
+	StorageType   string               `gorm:"index" json:"storage_type"`
+	MinStock      float64              `gorm:"not null;default:0" json:"min_stock"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at"`
 }
 type ProductReceiveUnit struct {
 	ProductID uuid.UUID `gorm:"type:uuid;primaryKey" json:"-"`
@@ -78,17 +80,18 @@ type Customer struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 type Employee struct {
-	Menus          []string  `gorm:"serializer:json;type:jsonb" json:"menus"`
-	SessionVersion int       `json:"-" gorm:"not null;default:0"`
-	ID             uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	Code           string    `gorm:"uniqueIndex;not null" json:"code"`
-	Name           string    `gorm:"not null" json:"name"`
-	Username       string    `gorm:"uniqueIndex;not null" json:"username"`
-	PasswordHash   string    `json:"-"`
-	Role           string    `gorm:"not null" json:"role"`
-	Email          string    `json:"email"`
-	Active         bool      `gorm:"not null;default:true" json:"active"`
-	CreatedAt      time.Time `json:"created_at"`
+	WriteWarehouses []string  `gorm:"serializer:json;type:jsonb" json:"write_warehouses"`
+	Menus           []string  `gorm:"serializer:json;type:jsonb" json:"menus"`
+	SessionVersion  int       `json:"-" gorm:"not null;default:0"`
+	ID              uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
+	Code            string    `gorm:"uniqueIndex;not null" json:"code"`
+	Name            string    `gorm:"not null" json:"name"`
+	Username        string    `gorm:"uniqueIndex;not null" json:"username"`
+	PasswordHash    string    `json:"-"`
+	Role            string    `gorm:"not null" json:"role"`
+	Email           string    `json:"email"`
+	Active          bool      `gorm:"not null;default:true" json:"active"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 type ProductCategory struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
@@ -120,6 +123,7 @@ type Inventory struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 type InventoryLot struct {
+	ReceivedAt *time.Time `gorm:"->;-:migration" json:"received_at,omitempty"`
 	ID         uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
 	ProductID  uuid.UUID  `gorm:"type:uuid;index:idx_lot_unique,unique" json:"product_id"`
 	LocationID uuid.UUID  `gorm:"type:uuid;index:idx_lot_unique,unique" json:"location_id"`

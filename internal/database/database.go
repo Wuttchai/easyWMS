@@ -21,6 +21,9 @@ func MigrateAndSeed(db *gorm.DB) error {
 	if err := db.AutoMigrate(&models.Product{}, &models.Warehouse{}, &models.Zone{}, &models.Location{}, &models.Unit{}, &models.Supplier{}, &models.Customer{}, &models.Employee{}, &models.ProductCategory{}, &models.StorageType{}, &models.ReasonCode{}, &models.Inventory{}, &models.InventoryLot{}, &models.StockMovement{}, &models.StockCount{}, &models.Adjustment{}); err != nil {
 		return err
 	}
+	if err := db.AutoMigrate(&models.WarehouseOrder{}, &models.StandardCost{}); err != nil {
+		return err
+	}
 	// AutoMigrate adds line 1 to existing counts and creates the composite
 	// unique index before we retire the previous single-column index.
 	if db.Migrator().HasIndex(&models.StockCount{}, "idx_stock_counts_document_no") {
@@ -36,7 +39,7 @@ func MigrateAndSeed(db *gorm.DB) error {
 	if err := SyncStockCountStatuses(db); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&models.ProductReceiveUnit{}, &models.Company{}, &models.DocumentCounter{}, &models.AuditEntry{}, &models.MutationReceipt{}); err != nil {
+	if err := db.AutoMigrate(&models.Draft{}, &models.ProductReceiveUnit{}, &models.Company{}, &models.DocumentCounter{}, &models.AuditEntry{}, &models.MutationReceipt{}); err != nil {
 		return err
 	}
 	if err := installQuantityChecks(db); err != nil {

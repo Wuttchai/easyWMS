@@ -26,18 +26,19 @@ func documentNumber(db *gorm.DB, kind string) (string, error) {
 	return fmt.Sprintf("%s-%05d", key, n), err
 }
 
+type IssueLine struct {
+	SKU          string  `json:"sku" binding:"required"`
+	LocationCode string  `json:"location_code" binding:"required"`
+	Qty          float64 `json:"qty" binding:"required,gt=0"`
+	LotNo        string  `json:"lot_no"`
+}
 type IssueDocument struct {
-	Lines []struct {
-		SKU          string  `json:"sku" binding:"required"`
-		LocationCode string  `json:"location_code" binding:"required"`
-		Qty          float64 `json:"qty" binding:"required,gt=0"`
-		LotNo        string  `json:"lot_no"`
-	} `json:"items" binding:"omitempty,dive"`
-	Purpose   string `json:"issue_purpose"`
-	Customer  string `json:"customer_code"`
-	Reference string `json:"reference"`
-	Reason    string `json:"reason_code"`
-	Note      string `json:"note"`
+	Lines     []IssueLine `json:"items" binding:"omitempty,dive"`
+	Purpose   string      `json:"issue_purpose"`
+	Customer  string      `json:"customer_code"`
+	Reference string      `json:"reference"`
+	Reason    string      `json:"reason_code"`
+	Note      string      `json:"note"`
 }
 
 func IssueStock(db *gorm.DB, req IssueDocument, user string) (string, error) {
@@ -92,6 +93,15 @@ func ReverseDocument(db *gorm.DB, id, user, reason string) (string, error) {
 		}
 		products := map[string]uuid.UUID{}
 		for _, m := range rows {
+			if strings.HasPrefix(m.Reference, "WMS/") {
+				var n int64
+				if err := tx.Model(&models.WarehouseOrder{}).Where("reference=?", strings.TrimPrefix(m.Reference, "WMS/")).Count(&n).Error; err != nil {
+					return err
+				}
+				if n > 0 {
+					return errors.New("เอกสารนี้มาจากใบงาน กรุณาทำรายการคืนสินค้าผ่านเมนูใบงาน")
+				}
+			}
 			if m.ReversedBy != "" {
 				return errors.New("เอกสารนี้กลับรายการแล้ว")
 			}

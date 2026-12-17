@@ -61,13 +61,17 @@ func (h Handler) MenuAccess() gin.HandlerFunc {
 		read := c.Request.Method == "GET"
 		ok := false
 		switch path {
+		case "orders/:kind":
+			ok = has(orderMenu(c.Param("kind")))
+		case "drafts/:kind":
+			ok = has(draftMenu(c.Param("kind")))
 		case "access", "password":
 			ok = true
 		case "company":
 			ok = read
-		case "dashboard":
+		case "dashboard", "alerts":
 			ok = has("dashboard")
-		case "reports/overview":
+		case "reports/overview", "reports/insights":
 			ok = has("reports")
 		case "inventory":
 			ok = has("inventory", "transfer", "issue", "stockcount")
@@ -76,7 +80,7 @@ func (h Handler) MenuAccess() gin.HandlerFunc {
 		case "inventory-lots":
 			ok = has("lots", "issue", "stockcount", "transfer")
 		case "products":
-			ok = has("master") || read && has("receive", "adjustment", "stockcount", "movements")
+			ok = has("master") || read && has("receive", "adjustment", "stockcount", "movements", "inventory")
 		case "locations":
 			ok = has("master") || read && has("transfer", "receive", "stockcount", "adjustment")
 		case "suppliers":

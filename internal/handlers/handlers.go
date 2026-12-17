@@ -69,6 +69,9 @@ func (h Handler) Auth() gin.HandlerFunc {
 		c.Set("username", account.Username)
 		c.Set("role", account.Role)
 		c.Set("menus", allowedMenus(account))
+		if account.Role != "ADMIN" && len(account.WriteWarehouses) > 0 {
+			c.Set("write_warehouses", account.WriteWarehouses)
+		}
 		c.Set("user_id", cl.UserID)
 		c.Next()
 	}
@@ -458,6 +461,7 @@ func (h Handler) ListEmployees(c *gin.Context) {
 }
 func (h Handler) CreateEmployee(c *gin.Context) {
 	var req struct {
+		WriteWarehouses                             []string `json:"write_warehouses"`
 		Code, Name, Username, Password, Role, Email string
 		Menus                                       []string
 	}
@@ -481,6 +485,14 @@ func (h Handler) CreateEmployee(c *gin.Context) {
 		}
 		r.Menus = req.Menus
 	}
+	if req.Role != "ADMIN" && len(req.WriteWarehouses) > 0 {
+		var n int64
+		if h.DB.Model(&models.Warehouse{}).Where("code IN ?", req.WriteWarehouses).Count(&n).Error != nil || int(n) != len(req.WriteWarehouses) {
+			c.JSON(400, gin.H{"error": "รหัสคลังไม่ถูกต้องหรือซ้ำกัน"})
+			return
+		}
+		r.WriteWarehouses = req.WriteWarehouses
+	}
 	h.create(c, &r)
 }
 
@@ -494,7 +506,8 @@ func (h Handler) ListInventory(c *gin.Context) {
 }
 func (h Handler) ListLotInventory(c *gin.Context) {
 	var r []models.InventoryLot
-	query := h.DB.Preload("Product").Preload("Location")
+	query := h.DB.Preload("Product").Preload("Location").Select(`inventory_lots.*, receipts.received_at`).
+		Joins(`LEFT JOIN (SELECT product_id,lot_no,MIN(created_at) received_at FROM stock_movements WHERE type='IN' AND COALESCE(reversed_by,'')='' GROUP BY product_id,lot_no) receipts USING(product_id,lot_no)`)
 	if c.Query("include_empty") != "true" {
 		query = query.Where("qty > 0")
 	}
@@ -507,6 +520,9 @@ func (h Handler) ListLotInventory(c *gin.Context) {
 func (h Handler) ListMovements(c *gin.Context) {
 	var r []models.StockMovement
 	query := h.DB.Preload("Product").Preload("Location")
+	if c.Query("mine") == "true" {
+		query = query.Where("created_by=?", user(c))
+	}
 	if typ := c.Query("type"); typ != "" {
 		query = query.Where("type = ?", typ)
 	}
@@ -739,7 +755,24 @@ func (h Handler) RejectAdjustment(c *gin.Context) {
 
 func (h Handler) ExportProductsCSV(c *gin.Context) {
 	var rows []models.Product
-	h.DB.Order("sku").Find(&rows)
+	if h.DB.Order("sku").Find(&rows).Error != nil {
+		c.JSON(500, gin.H{"error": "โหลดสินค้าไม่ได้"})
+		return
+	}
+	if c.Query("format") == "xlsx" {
+		values := make([][]string, 0, len(rows))
+		for _, x := range rows {
+			values = append(values, []string{x.SKU, x.Name, x.Barcode, x.Unit, x.CategoryCode, x.StorageType, strconv.FormatFloat(x.MinStock, 'f', -1, 64), strconv.FormatFloat(x.MaxStock, 'f', -1, 64)})
+		}
+		data, err := excelWorkbook("Products", []string{"sku", "name", "barcode", "unit", "category_code", "storage_type", "min_stock", "max_stock"}, values, -1)
+		if err != nil {
+			c.JSON(500, gin.H{"error": "สร้าง Excel ไม่ได้"})
+			return
+		}
+		c.Header("Content-Disposition", "attachment; filename=products.xlsx")
+		c.Data(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+		return
+	}
 	c.Header("Content-Disposition", "attachment; filename=products.csv")
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	_, _ = c.Writer.Write([]byte("\xEF\xBB\xBF"))

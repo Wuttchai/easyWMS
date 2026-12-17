@@ -33,6 +33,7 @@ async function historyData(id, path) {
     historyControls.set(id,state);
     function run(offset) {
       state.offset = offset;
+      sessionStorage.setItem('history:'+me.id+':'+id,JSON.stringify(state.filter));
       tableSearchStates.delete(id + ':');
       reload();
     }
@@ -40,6 +41,16 @@ async function historyData(id, path) {
     controls.onreset = () => {state.filter={};to.min='';run(0);};
     prev.onclick = () => run(Math.max(0,state.offset-limit));
     next.onclick = () => run(state.offset+limit);
+  }
+  if(state.owner!==me.id){
+    state.owner=me.id;
+    state.offset=0;
+    try{state.filter=JSON.parse(sessionStorage.getItem('history:'+me.id+':'+id)||'{}')||{};}catch{state.filter={};}
+    const [search,start,end]=state.prev.form.querySelectorAll('input');
+    search.value=state.filter.q||'';
+    start.value=state.filter.from||'';
+    end.min=start.value;
+    end.value=state.filter.to||'';
   }
   const sequence = ++state.sequence;
   state.prev.disabled = state.next.disabled = true;
@@ -89,7 +100,17 @@ function openTools() {
   const options = [['Stock Card รายสินค้า', stockCard], ['สินค้าต่ำกว่าจุดสั่งซื้อ', () => stockAlerts(false)],
     ['สินค้าใกล้หมดอายุและหมดอายุ', () => stockAlerts(true)], ['เปลี่ยนรหัสผ่าน', () => passwordDialog()]];
   if (me.role === 'ADMIN') options.push(['ตั้งค่าบริษัทและเลขเอกสาร', companyDialog],['ประวัติการทำรายการ',auditDialog]);
-  const dialog = toolDialog('เครื่องมือ · EasyWMS 1.0', '<div class="tool-menu"></div>');
+  if(Object.values(orderKinds).some(([,menu])=>hasMenu(menu)))options.push(['ใบงาน PO / SO · คืนสินค้า · QC',orderHome]);
+  if(hasMenu('movements'))options.push(['ค้นหาสินค้าและเอกสารของฉัน',workspaceSearch]);
+  if(hasMenu('reports'))options.push(['กราฟรับเบิกและมูลค่าสต็อก',showInsights]);
+  if(me.role==='ADMIN')options.push(['กำหนดต้นทุนมาตรฐาน',costEditor]);
+  if(me.role==='ADMIN')options.push(['สถานะระบบ · สำรองข้อมูล · License',systemInfo]);
+  if(hasMenu('master'))options.push(['ส่งออกสินค้า Excel / แม่แบบนำเข้า',async()=>{
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(await api('/api/products/export?format=xlsx'));
+    link.download='products.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+  }]);
+  const dialog = toolDialog('เครื่องมือ · EasyWMS', '<div class="tool-menu"></div>');
   for (const [index,[label,run]] of options.entries()) {
     if(index<3 && !hasMenu(['movements','inventory','lots'][index])) continue;
     const button = document.createElement('button');
@@ -124,11 +145,17 @@ function editMasterRecord(row) {
   const access = account ? `<label>สิทธิ์<select name="role">${['ADMIN','SUPERVISOR','WAREHOUSE'].map(role=>`<option ${row.role===role?'selected':''}>${role}</option>`).join('')}</select></label>
     <label><input type="checkbox" name="active" ${row.active?'checked':''}> เปิดใช้งาน</label>` : '';
   const dialog = toolDialog('แก้ไข '+row.code, '<form>'+fields+access+'<button type="submit">บันทึก</button></form>');
-  if (account) menuSettings(dialog.querySelector('form'),row);
+  if (account) {
+    const form=dialog.querySelector('form');
+    menuSettings(form,row);
+    form.querySelector('button[type=submit]').insertAdjacentHTML('beforebegin',
+      '<label>คลังที่แก้ไขสต็อกได้ · คั่นรหัสด้วย , (ว่าง = ทุกคลัง ยังดูข้อมูลได้ทุกคลัง)<input name="scope" value="'+esc((row.write_warehouses||[]).join(', '))+'"></label>');
+  }
   submitTool(dialog, async data => {
     const body = Object.fromEntries(data);
     if (account) {
       body.active=data.has('active');
+      body.write_warehouses=String(data.get('scope')||'').split(',').map(s=>s.trim()).filter(Boolean);
       if (body.role !== 'ADMIN') body.menus=data.getAll('menus');
     }
     await api('/api/master/'+def.url+'/'+encodeURIComponent(row.id),{method:'PUT',body:JSON.stringify(body)});
@@ -141,9 +168,12 @@ function editProduct(product) {
     `<label>${esc(label)}<input name="${key}" value="${esc(product[key])}" type="${type || 'text'}"
       ${key==='sku'?'readonly':''} ${['name','unit'].includes(key)?'required':''} ${type==='number'?'min="0" step="1" inputmode="numeric" required':''}></label>`).join('');
   const d = toolDialog('แก้ไขสินค้า', '<form>'+fields+'<button type="submit">บันทึก</button></form>');
+  d.querySelector('form button').insertAdjacentHTML('beforebegin','<label><input name="serial_tracked" type="checkbox" '+(product.serial_tracked?'checked':'')+'> ติดตาม Serial ในช่อง Lot · 1 ชิ้นต่อหมายเลข</label>');
   submitTool(d, async data => {
     const body = Object.fromEntries(data);
     body.min_stock = Number(body.min_stock);
+    body.max_stock = Number(body.max_stock);
+    body.serial_tracked = data.has('serial_tracked');
     await api('/api/products/'+encodeURIComponent(product.id),{method:'PUT',body:JSON.stringify(body)});
     await loadMaster(masterPage);
   });
@@ -255,8 +285,8 @@ async function stockAlerts(expiry) {
     const balances = new Map();
     for (const row of inventory||[]) balances.set(row.product_id,(balances.get(row.product_id)||0)+Number(row.qty));
     const rows = (products||[]).filter(p=>(balances.get(p.id)||0)<=p.min_stock);
-    toolDialog('ยอดรวมทุก Location ที่ถึงหรือต่ำกว่าขั้นต่ำ',plainTable(['SKU','สินค้า','คงเหลือ','ขั้นต่ำ','หน่วย'],
-      rows.map(p=>[p.sku,p.name,countNumber(balances.get(p.id)||0),countNumber(p.min_stock),p.unit])),true);
+    toolDialog('ยอดถึงขั้นต่ำ · แนะนำเติมถึงยอดสูงสุดตามสต็อกจริง',plainTable(['SKU','สินค้า','คงเหลือ','ขั้นต่ำ','สูงสุด','แนะนำเติม','หน่วย'],
+      rows.map(p=>[p.sku,p.name,countNumber(balances.get(p.id)||0),countNumber(p.min_stock),p.max_stock||'-',p.max_stock?countNumber(p.max_stock-(balances.get(p.id)||0)):'-',p.unit])),true);
   }
 }
 
