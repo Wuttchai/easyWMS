@@ -1,13 +1,13 @@
 (() => {
   const assetVersion = new URL(document.currentScript.src).searchParams.get('v') || Date.now().toString();
-  const scripts = ['/js/core.js', '/js/inventory.js', '/js/master.js', '/js/transactions.js', '/js/scanner.js', '/js/commercial.js'];
+  const scripts = ['/js/core.js', '/js/inventory.js', '/js/master.js', '/js/transactions.js', '/js/scanner.js', '/js/commercial.js', '/js/business.js', '/js/documents.js'];
   let index = 0;
 
   function loadNext() {
     if (index === scripts.length) {
       if (token && me) {
         showApp();
-        loadDashboard();
+
       } else {
         logout();
       }

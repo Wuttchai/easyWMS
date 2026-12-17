@@ -49,6 +49,10 @@ func (h Handler) Mutation(action string) gin.HandlerFunc {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
+			entry, err := startAudit(tx, c, action)
+			if err != nil {
+				return err
+			}
 			recorder := httptest.NewRecorder()
 			inner, _ := gin.CreateTestContext(recorder)
 			inner.Request = c.Request.Clone(c.Request.Context())
@@ -84,7 +88,7 @@ func (h Handler) Mutation(action string) gin.HandlerFunc {
 			if receipt.Status >= 400 {
 				return rejected
 			}
-			if err := audit(tx, c, action, c.Request.URL.Path, receipt.Body); err != nil {
+			if err := tx.Model(entry).Update("details", receipt.Body).Error; err != nil {
 				return err
 			}
 			return tx.Create(&receipt).Error

@@ -44,6 +44,7 @@ type MovementRequest struct {
 }
 
 type TransferRequest struct {
+	LotNo        string `json:"lot_no"`
 	documentID   string
 	SKU          string  `json:"sku" binding:"required"`
 	FromLocation string  `json:"from_location" binding:"required"`
@@ -64,6 +65,7 @@ type TransferDocumentRequest struct {
 }
 
 type TransferItem struct {
+	LotNo        string  `json:"lot_no"`
 	SKU          string  `json:"sku" binding:"required"`
 	FromLocation string  `json:"from_location" binding:"required"`
 	ToLocation   string  `json:"to_location" binding:"required"`

@@ -42,6 +42,9 @@ func getInventoryForUpdate(tx *gorm.DB, pid, lid uuid.UUID) (*models.Inventory, 
 		}
 		return &v, nil
 	}
+	if err == nil && !models.WholeQuantity(v.Qty) {
+		return nil, errors.New("ยอดเดิมไม่ใช่จำนวนเต็มที่รองรับ กรุณาตรวจสอบยอด")
+	}
 	return &v, err
 }
 
@@ -54,6 +57,9 @@ func getLotForUpdate(tx *gorm.DB, pid, lid uuid.UUID, lot string) (*models.Inven
 			return nil, err
 		}
 		return &v, nil
+	}
+	if err == nil && !models.WholeQuantity(v.Qty) {
+		return nil, errors.New("ยอดเดิมไม่ใช่จำนวนเต็มที่รองรับ กรุณาตรวจสอบยอด")
 	}
 	return &v, err
 }

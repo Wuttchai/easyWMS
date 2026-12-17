@@ -9,7 +9,7 @@ import (
 
 func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 	if !validQuantity(req.Qty) {
-		return errors.New("quantity must be greater than zero")
+		return errors.New("จำนวนสินค้าต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป")
 	}
 	if typ != "IN" && typ != "OUT" {
 		return errors.New("invalid movement type")
@@ -79,7 +79,7 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 				}
 				req.unitFactor = unit.Factor
 				if !validQuantity(req.unitFactor) || !validQuantity(receiveQty*req.unitFactor) {
-					return errors.New("invalid receive unit conversion factor")
+					return errors.New("อัตราแปลงและยอดรับรวมต้องเป็นจำนวนเต็มบวกที่ระบบรองรับ")
 				}
 				req.Qty = receiveQty * req.unitFactor
 			}
@@ -93,7 +93,7 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 			if err != nil {
 				return err
 			}
-			if req.LotNo == "" && req.Qty > untracked+0.0000001 {
+			if req.LotNo == "" && req.Qty > untracked {
 				return errors.New("select a lot; untracked stock is insufficient")
 			}
 			if inv.Qty < req.Qty {
@@ -101,6 +101,9 @@ func ApplyMovement(db *gorm.DB, typ string, req MovementRequest) error {
 			}
 			inv.Qty -= req.Qty
 		} else {
+			if req.Qty > models.MaxStockQuantity-inv.Qty {
+				return errors.New("ยอดรับรวมเกินขอบเขตจำนวนเต็มที่รองรับ")
+			}
 			inv.Qty += req.Qty
 		}
 		if err := tx.Save(inv).Error; err != nil {

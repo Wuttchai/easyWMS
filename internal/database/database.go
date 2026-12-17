@@ -28,10 +28,21 @@ func MigrateAndSeed(db *gorm.DB) error {
 			return err
 		}
 	}
+	if db.Migrator().HasIndex(&models.Adjustment{}, "idx_adjustments_document_no") {
+		if err := db.Migrator().DropIndex(&models.Adjustment{}, "idx_adjustments_document_no"); err != nil {
+			return err
+		}
+	}
 	if err := SyncStockCountStatuses(db); err != nil {
 		return err
 	}
 	if err := db.AutoMigrate(&models.ProductReceiveUnit{}, &models.Company{}, &models.DocumentCounter{}, &models.AuditEntry{}, &models.MutationReceipt{}); err != nil {
+		return err
+	}
+	if err := installQuantityChecks(db); err != nil {
+		return err
+	}
+	if err := InstallAudit(db); err != nil {
 		return err
 	}
 	if os.Getenv("SEED_DEMO") != "true" {
@@ -72,7 +83,7 @@ func MigrateAndSeed(db *gorm.DB) error {
 	var empCount int64
 	db.Model(&models.Employee{}).Count(&empCount)
 	if empCount == 0 {
-		rows := []models.Employee{{ID: uuid.New(), Code: "EMP-001", Name: "Demo Admin", Username: "admin", PasswordHash: auth.HashPassword("admin123"), Role: "ADMIN", Email: "admin@easywms.local", Active: true}, {ID: uuid.New(), Code: "EMP-002", Name: "Warehouse Operator", Username: "operator", PasswordHash: auth.HashPassword("operator123"), Role: "WAREHOUSE", Email: "operator@easywms.local", Active: true}, {ID: uuid.New(), Code: "EMP-003", Name: "Demo Supervisor", Username: "supervisor", PasswordHash: auth.HashPassword("supervisor123"), Role: "SUPERVISOR", Email: "supervisor@easywms.local", Active: true}}
+		rows := []models.Employee{{ID: uuid.New(), Code: "EMP-001", Name: "Demo Admin", Username: "admin", PasswordHash: auth.HashPassword("admin"), Role: "ADMIN", Email: "admin@easywms.local", Active: true}, {ID: uuid.New(), Code: "EMP-002", Name: "Warehouse Operator", Username: "operator", PasswordHash: auth.HashPassword("operator123"), Role: "WAREHOUSE", Email: "operator@easywms.local", Active: true}, {ID: uuid.New(), Code: "EMP-003", Name: "Demo Supervisor", Username: "supervisor", PasswordHash: auth.HashPassword("supervisor123"), Role: "SUPERVISOR", Email: "supervisor@easywms.local", Active: true}}
 		if err := db.Create(&rows).Error; err != nil {
 			return err
 		}

@@ -10,7 +10,7 @@ import (
 	"sort"
 )
 
-func validQuantity(q float64) bool { return !math.IsNaN(q) && !math.IsInf(q, 0) && q > 0 }
+func validQuantity(q float64) bool { return q > 0 && models.WholeQuantity(q) }
 
 // All stock writers lock the product first. This also serializes creation of a
 // previously absent inventory row and keeps opposite-direction transfers safe.
@@ -39,14 +39,14 @@ func untrackedStock(tx *gorm.DB, inv *models.Inventory) (float64, error) {
 	if err := tx.Model(&models.InventoryLot{}).Where("product_id=? AND location_id=?", inv.ProductID, inv.LocationID).Select("COALESCE(SUM(qty),0)").Scan(&total).Error; err != nil {
 		return 0, err
 	}
-	if total > inv.Qty+0.0000001 {
+	if total > inv.Qty {
 		return 0, errors.New("lot balance exceeds inventory; reconcile stock before continuing")
 	}
-	return math.Max(0, inv.Qty-total), nil
+	return inv.Qty - total, nil
 }
 
 // Transfer named lots in expiry order, followed by stock without a lot.
-func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, reason, user, documentID string) error {
+func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, reason, user, documentID, selected string) error {
 	var lots []models.InventoryLot
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("product_id=? AND location_id=? AND qty>0", pid, from).Order("exp_date ASC NULLS LAST, lot_no ASC").Find(&lots).Error; err != nil {
 		return err
@@ -79,8 +79,14 @@ func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, 
 		return nil
 	}
 	for _, lot := range lots {
+		if selected != "" && lot.LotNo != selected {
+			continue
+		}
 		if remaining <= 0 {
 			break
+		}
+		if !validQuantity(lot.Qty) {
+			return errors.New("ยอด Lot เดิมไม่ใช่จำนวนเต็ม กรุณาตรวจสอบยอด")
 		}
 		amount := math.Min(remaining, lot.Qty)
 		dest, err := getLotForUpdate(tx, pid, to, lot.LotNo)
@@ -109,6 +115,9 @@ func transferLots(tx *gorm.DB, pid, from, to uuid.UUID, qty float64, reference, 
 		remaining -= amount
 	}
 	if remaining > 0 {
+		if selected != "" {
+			return errors.New("insufficient stock in selected lot")
+		}
 		return writeMovement(remaining, "", nil)
 	}
 	return nil

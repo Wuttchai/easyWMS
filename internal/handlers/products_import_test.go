@@ -14,7 +14,7 @@ import (
 func TestProductsCSVValidation(t *testing.T) {
 	for _, input := range []string{
 		"name\nMissing SKU\n", "sku,name\nA,\n", "sku,name\nA,One\nA,Two\n",
-		"sku,name,min_stock\nA,One,NaN\n", "sku,name,min_stock\nA,One,-1\n",
+		"sku,name,min_stock\nA,One,1.5\n", "sku,name,min_stock\nA,One,NaN\n", "sku,name,min_stock\nA,One,-1\n",
 		"sku,name,min_stock\nA,One,Infinity\n", "sku,name\nA,One,extra\n",
 		"sku,name,sku\nA,One,A\n", "sku,name\n",
 	} {
@@ -22,8 +22,8 @@ func TestProductsCSVValidation(t *testing.T) {
 			t.Errorf("accepted invalid CSV: %q", input)
 		}
 	}
-	rows, err := readProductsCSV(strings.NewReader("\ufeffsku,name,min_stock\nA,Product,1.5\n"))
-	if err != nil || len(rows) != 1 || rows[0].MinStock != 1.5 || rows[0].Unit != "PCS" {
+	rows, err := readProductsCSV(strings.NewReader("\ufeffsku,name,min_stock\nA,Product,15\n"))
+	if err != nil || len(rows) != 1 || rows[0].MinStock != 15 || rows[0].Unit != "PCS" {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func historyOffset(c *gin.Context) int {
@@ -16,6 +17,19 @@ func historyOffset(c *gin.Context) int {
 	return n
 }
 func historyFilter(q *gorm.DB, c *gin.Context, ref string) *gorm.DB {
+	for _, bound := range []string{"from", "to"} {
+		if v := c.Query(bound); v != "" {
+			day, err := time.ParseInLocation("2006-01-02", v, time.FixedZone("ICT", 7*3600))
+			if err != nil {
+				return q.Where("FALSE")
+			}
+			if bound == "from" {
+				q = q.Where("created_at >= ?", day)
+			} else {
+				q = q.Where("created_at < ?", day.AddDate(0, 0, 1))
+			}
+		}
+	}
 	if term := strings.TrimSpace(c.Query("q")); term != "" {
 		pattern := "%" + strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(term) + "%"
 		q = q.Where("("+ref+" ILIKE ? OR lot_no ILIKE ? OR product_id IN (SELECT id FROM products WHERE sku ILIKE ? OR name ILIKE ? OR barcode ILIKE ?) OR location_id IN (SELECT id FROM locations WHERE code ILIKE ?))", pattern, pattern, pattern, pattern, pattern, pattern)

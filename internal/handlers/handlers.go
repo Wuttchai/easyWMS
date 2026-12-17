@@ -68,6 +68,7 @@ func (h Handler) Auth() gin.HandlerFunc {
 		}
 		c.Set("username", account.Username)
 		c.Set("role", account.Role)
+		c.Set("menus", allowedMenus(account))
 		c.Set("user_id", cl.UserID)
 		c.Next()
 	}
@@ -95,6 +96,8 @@ func (h Handler) Dashboard(c *gin.Context) {
 	h.DB.Model(&models.Location{}).Count(&locations)
 	h.DB.Model(&models.Warehouse{}).Count(&warehouses)
 	h.DB.Model(&models.Employee{}).Where("active=?", true).Count(&employees)
+	var pendingDocs int64
+	h.DB.Model(&models.Adjustment{}).Where("status=?", "PENDING").Distinct("document_no").Count(&pendingDocs)
 	h.DB.Model(&models.Adjustment{}).Where("status=?", "PENDING").Count(&pending)
 	h.DB.Preload("Product").Preload("Location").Order("created_at desc").Limit(8).Find(&movements)
 	var stats struct {
@@ -108,7 +111,7 @@ func (h Handler) Dashboard(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "unable to load stock summary"})
 		return
 	}
-	c.JSON(200, gin.H{"products": products, "locations": locations, "warehouses": warehouses, "employees": employees, "total_qty": stats.Total, "low_stock": stats.Low, "pending_adjustments": pending, "recent_movements": movements})
+	c.JSON(200, gin.H{"products": products, "locations": locations, "warehouses": warehouses, "employees": employees, "total_qty": stats.Total, "low_stock": stats.Low, "pending_documents": pendingDocs, "pending_adjustments": pending, "recent_movements": movements})
 }
 
 func (h Handler) bindCreate(c *gin.Context, v any) bool {
@@ -454,7 +457,10 @@ func (h Handler) ListEmployees(c *gin.Context) {
 	c.JSON(200, r)
 }
 func (h Handler) CreateEmployee(c *gin.Context) {
-	var req struct{ Code, Name, Username, Password, Role, Email string }
+	var req struct {
+		Code, Name, Username, Password, Role, Email string
+		Menus                                       []string
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -468,6 +474,13 @@ func (h Handler) CreateEmployee(c *gin.Context) {
 		return
 	}
 	r := models.Employee{ID: uuid.New(), Code: req.Code, Name: req.Name, Username: req.Username, PasswordHash: auth.HashPassword(req.Password), Role: req.Role, Email: req.Email, Active: true}
+	if req.Role != "ADMIN" && req.Menus != nil {
+		if !validMenus(req.Menus) {
+			c.JSON(400, gin.H{"error": "เลือกเมนูที่ถูกต้องอย่างน้อยหนึ่งรายการ"})
+			return
+		}
+		r.Menus = req.Menus
+	}
 	h.create(c, &r)
 }
 
@@ -500,32 +513,50 @@ func (h Handler) ListMovements(c *gin.Context) {
 	query = historyFilter(query, c, "reference")
 	if typ := c.Query("type"); (typ == "IN" || typ == "OUT" || typ == "TRANSFER_OUT") && c.Query("documents") == "1" {
 		// Keep all lines of each receipt, including older receipts without a receipt ID.
-		const key = "COALESCE(NULLIF(document_id,''), NULLIF(receipt_id, ''), 'ref:' || NULLIF(reference, ''), 'row:' || CAST(id AS text))"
-		recent := query.Session(&gorm.Session{}).Model(&models.StockMovement{}).Select(key + " AS document_key").Group("document_key").Order("MAX(created_at) DESC, document_key").Offset(historyOffset(c)).Limit(300)
-		query = h.DB.Preload("Product").Preload("Location").Where("type = ?", typ).Where(key+" IN (?)", recent)
+		const key = "COALESCE(NULLIF(document_id,''), NULLIF(receipt_id,''), CASE WHEN reference<>'' THEN json_build_array(reference,(created_at AT TIME ZONE 'Asia/Bangkok')::date,created_by,supplier_code,customer_code,reason_code,CASE WHEN type='IN' THEN note END)::text END, 'row:' || id::text)"
+		recent := query.Session(&gorm.Session{}).Model(&models.StockMovement{}).Select(key + " AS document_key").Group("document_key").Order("MAX(created_at) DESC, document_key").Offset(historyOffset(c)).Limit(historyLimit(c, 300))
+		query = h.DB.Preload("Product").Preload("Location").Where("type = ?", typ).Where(key+" IN (?)", recent).
+			Select("stock_movements.*, " + key + " AS history_key, (SELECT created_by FROM stock_movements rev WHERE stock_movements.reversed_by <> '' AND rev.reference=stock_movements.reversed_by AND rev.type IN ('REV_IN','REV_OUT') LIMIT 1) AS reversal_user, (SELECT created_at FROM stock_movements rev WHERE stock_movements.reversed_by <> '' AND rev.reference=stock_movements.reversed_by AND rev.type IN ('REV_IN','REV_OUT') LIMIT 1) AS reversal_time")
 	} else {
-		query = query.Offset(historyOffset(c)).Limit(300)
+		query = query.Offset(historyOffset(c)).Limit(historyLimit(c, 300))
 	}
 	if err := query.Order("created_at desc,id").Find(&r).Error; err != nil {
 		c.JSON(500, gin.H{"error": "unable to load movement history"})
+		return
+	}
+	if exportHistory(c, r) {
 		return
 	}
 	c.JSON(200, r)
 }
 func (h Handler) ListStockCounts(c *gin.Context) {
 	var r []models.StockCount
-	recent := historyFilter(h.DB.Model(&models.StockCount{}), c, "document_no").Select("document_no").Group("document_no").Order("MAX(created_at) DESC, document_no").Offset(historyOffset(c)).Limit(100)
-	if err := h.DB.Preload("Product").Preload("Location").Where("document_no IN (?)", recent).
+	recent := historyFilter(h.DB.Model(&models.StockCount{}), c, "document_no").Select("document_no").Group("document_no").Order("MAX(created_at) DESC, document_no").Offset(historyOffset(c)).Limit(historyLimit(c, 100))
+	if err := h.DB.Preload("Review", func(q *gorm.DB) *gorm.DB { return q.Select("id", "status", "approved_by", "approved_at") }).Preload("Product").Preload("Location").Where("document_no IN (?)", recent).
 		Order("created_at desc, document_no, line_no").Find(&r).Error; err != nil {
 		c.JSON(500, gin.H{"error": "unable to load stock counts"})
+		return
+	}
+	if exportHistory(c, r) {
 		return
 	}
 	c.JSON(200, r)
 }
 func (h Handler) ListAdjustments(c *gin.Context) {
 	var r []models.Adjustment
-	if err := historyFilter(h.DB.Preload("Product").Preload("Location"), c, "document_no").Order("created_at desc,id").Offset(historyOffset(c)).Limit(200).Find(&r).Error; err != nil {
+	q := h.DB.Preload("Product").Preload("Location")
+	if c.Query("documents") == "1" {
+		docs := historyFilter(h.DB.Model(&models.Adjustment{}), c, "document_no").
+			Select("document_no").Group("document_no").Order("min(created_at) desc, document_no").Offset(historyOffset(c)).Limit(historyLimit(c, 200))
+		q = q.Where("document_no IN (?)", docs).Order("created_at desc, document_no, line_no")
+	} else {
+		q = historyFilter(q, c, "document_no").Order("created_at desc,id").Offset(historyOffset(c)).Limit(historyLimit(c, 200))
+	}
+	if err := q.Find(&r).Error; err != nil {
 		c.JSON(500, gin.H{"error": "unable to load adjustments"})
+		return
+	}
+	if exportHistory(c, r) {
 		return
 	}
 	c.JSON(200, r)
@@ -652,8 +683,22 @@ func (h Handler) StockCount(c *gin.Context) {
 	c.JSON(200, gin.H{"message": "stock count saved; difference requires approval", "data": row})
 }
 func (h Handler) CreateAdjustment(c *gin.Context) {
+	var doc services.AdjustmentDocumentRequest
+	if err := c.ShouldBindBodyWithJSON(&doc); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if doc.Items != nil {
+		rows, err := services.CreateAdjustmentDocument(h.DB, doc, user(c))
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(201, gin.H{"reference": rows[0].DocumentNo, "data": rows})
+		return
+	}
 	var req services.AdjustmentRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -701,7 +746,7 @@ func (h Handler) ExportProductsCSV(c *gin.Context) {
 	w := csv.NewWriter(c.Writer)
 	_ = w.Write([]string{"sku", "name", "barcode", "unit", "category_code", "storage_type", "min_stock"})
 	for _, x := range rows {
-		_ = w.Write([]string{x.SKU, x.Name, x.Barcode, x.Unit, x.CategoryCode, x.StorageType, strconv.FormatFloat(x.MinStock, 'f', 2, 64)})
+		_ = w.Write([]string{x.SKU, x.Name, x.Barcode, x.Unit, x.CategoryCode, x.StorageType, strconv.FormatFloat(x.MinStock, 'f', -1, 64)})
 	}
 	w.Flush()
 }

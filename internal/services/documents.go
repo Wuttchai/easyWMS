@@ -149,6 +149,9 @@ func ReverseDocument(db *gorm.DB, id, user, reason string) (string, error) {
 						return errors.New("ยอดที่ไม่ระบุ Lot ไม่เพียงพอ")
 					}
 				}
+				if !models.WholeQuantity(inv.Qty + delta) {
+					return errors.New("ยอดหลังกลับรายการต้องเป็นจำนวนเต็มที่รองรับ")
+				}
 				inv.Qty += delta
 				if err := tx.Save(inv).Error; err != nil {
 					return err

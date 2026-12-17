@@ -1,6 +1,37 @@
-async function postAction(url,body,msgId){const m=$(msgId);try{const d=await api(url,{method:'POST',body:JSON.stringify(body)});m.className='msg success';m.textContent=(d.message||'completed')+' ✓';loadDashboard();return d}catch(e){m.className='msg error';m.textContent=e.message;throw e}}
-const transferItemFields = ['tSku','tFrom','tTo','tQty'];
+async function postAction(url,body,msgId) {
+  const m=$(msgId);
+  try {
+    // Drafts saved by older versions can contain fractional quantities.
+    const count=url==='/api/stock-count';
+    for (const [index,item] of (body.items||[]).entries()) {
+      const qty=count?item.counted_qty:item.qty;
+      if (!Number.isSafeInteger(qty) || qty<(count?0:1)) {
+        throw new Error(`รายการที่ ${index+1} ต้องเป็นจำนวนเต็มตั้งแต่ ${count?0:1} ขึ้นไป`);
+      }
+    }
+    const d=await api(url,{method:'POST',body:JSON.stringify(body)});
+    finishDocument(url);
+    m.className='msg success';
+    m.textContent=(d.message||'บันทึกแล้ว')+' ✓';
+    loadDashboard();
+    return d;
+  } catch(e) {
+    m.className='msg error';
+    m.textContent=e.message;
+    throw e;
+  }
+}
+const transferItemFields = ['tSku','tQty'];
 let transferItems = [];
+let editingLine = null;
+function storeLine(rows,line) {
+  const pos=rows.indexOf(editingLine);
+  if (pos<0) rows.push(line);
+  else {
+    rows[pos]=line;
+    endEdit(currentDocument.kind);
+  }
+}
 
 function readTransferItem() {
   const item = {
@@ -9,19 +40,24 @@ function readTransferItem() {
     to_location: $('tTo').value,
     qty: Number($('tQty').value)
   };
-  if (!item.sku || !item.from_location || !item.to_location || !Number.isFinite(item.qty) || item.qty <= 0) {
-    throw new Error('ระบุสินค้า ต้นทาง ปลายทาง และจำนวนที่มากกว่า 0');
+  if (!item.sku || !item.from_location || !item.to_location || !Number.isSafeInteger(item.qty) || item.qty <= 0) {
+    throw new Error('ระบุสินค้า ต้นทาง ปลายทาง และจำนวนเต็มตั้งแต่ 1 ขึ้นไป');
   }
   if (item.from_location === item.to_location) throw new Error('ต้นทางและปลายทางต้องต่างกัน');
+  const product = exactProduct(transferProducts(), item.sku);
+  if (!product) throw new Error('เลือกสินค้าที่มีสต๊อกในต้นทาง');
+  item.sku = product.sku;
+  if ($('tLot').value) item.lot_no = $('tLot').value;
   return item;
 }
 
 function renderTransferItems() {
-  $('transferItems').innerHTML = transferItems.length ? table(
-    ['SKU','ต้นทาง','ปลายทาง','จำนวน','จัดการ'],
-    transferItems.map((item, index) => `<tr><td>${esc(item.sku)}</td><td>${esc(item.from_location)}</td>
-      <td>${esc(item.to_location)}</td><td>${fmt(item.qty)}</td>
-      <td><button class="ghost" onclick="removeTransferItem(${index})">ลบ</button></td></tr>`)
+  const names = new Map(transferInventory.map(row => [row.product?.sku, row.product?.name]));
+  $('transferItems').innerHTML = transferItems.length ? `<h4>สินค้าในใบย้าย (${transferItems.length} รายการ)</h4>` + table(
+    ['SKU','ชื่อสินค้า','ต้นทาง','ปลายทาง','Lot','จำนวน','จัดการ'],
+    transferItems.map((item, index) => `<tr><td>${esc(item.sku)}</td><td>${esc(names.get(item.sku) || '-')}</td><td>${esc(item.from_location)}</td>
+      <td>${esc(item.to_location)}</td><td>${esc(item.lot_no||"อัตโนมัติ")}</td><td>${quantityEditor("transfer",index,item.qty)}</td>
+      <td><button class="mini" onclick="editLine('transfer',${index})">แก้ไข</button> <button class="ghost" onclick="removeTransferItem(${index})">ลบ</button></td></tr>`)
   ) : '';
 }
 
@@ -32,13 +68,13 @@ function transferError(error) {
 
 function addTransferItem() {
   try {
-    transferItems.push(readTransferItem());
+    storeLine(transferItems,readTransferItem());
     transferItemFields.forEach(id => $(id).value = '');
     transferSkuAuto = false;
     updateTransferSources();
     renderTransferItems();
     $('transferMsg').textContent = '';
-    $('tFrom').focus();
+    $('tSku').focus();
   } catch (error) {
     transferError(error);
   }
@@ -56,6 +92,7 @@ async function submitTransfer() {
   try {
     const items = [...transferItems];
     if (!items.length || transferItemFields.some(id => $(id).value.trim())) items.push(readTransferItem());
+    if (!confirm('ยืนยันย้ายสินค้า '+items.length+' รายการ และปรับสต็อกทันที?')) return;
     $('transferSubmit').disabled = true;
     $('transferFields').inert = true;
     const result = await postAction('/api/transfer', {
@@ -88,7 +125,7 @@ async function openTransferForm() {
   $('tFrom').focus();
 }
 
-let transferInventory = [], transferSourceLoadId = 0;
+let transferLots = [], transferInventory = [], transferSourceLoadId = 0;
 let transferSkuAuto = false;
 
 async function loadTransferSources() {
@@ -97,8 +134,9 @@ async function loadTransferSources() {
   $('tFrom').disabled = true;
   $('tFrom').innerHTML = '<option value="">กำลังโหลด Inventory...</option>';
   try {
-    const rows = await api('/api/inventory');
+    const [rows,lots] = await Promise.all([api('/api/inventory'),api('/api/inventory-lots')]);
     if (loadId !== transferSourceLoadId) return;
+    transferLots = lots || [];
     transferInventory = (rows || []).filter(row => Number(row.qty) > 0 && row.location?.code);
     updateTransferSources();
   } catch (e) {
@@ -121,6 +159,10 @@ function updateTransferSources() {
   }).join('');
   $('tFrom').value = locations.some(location => location.code === selected) ? selected : '';
   $('tFrom').disabled = !locations.length;
+  const product = exactProduct(transferProducts(),$('tSku').value);
+  const stock = product && transferInventory.find(x => x.location.code===$('tFrom').value && x.product?.sku===product.sku);
+  const options = stock ? transferLots.filter(x=>x.product_id===stock.product_id && x.location_id===stock.location_id && x.qty>0) : [];
+  $('tLot').innerHTML = '<option value="">อัตโนมัติ · หมดอายุก่อนออกก่อน</option>' + options.map(x=>`<option value="${esc(x.lot_no)}">${esc(x.lot_no)} · ${fmt(x.qty)} · ${dFmt(x.exp_date)}</option>`).join('');
 }
 
 function editTransferSku() {
@@ -142,6 +184,7 @@ function updateTransferProducts() {
 }
 
 function showTransferHistory(message = '') {
+  $('transferDetail').classList.add('hidden');
   $('transferForm').classList.add('hidden');
   $('transferHistory').classList.remove('hidden');
   $('pageSub').textContent = 'ประวัติการย้ายสินค้า';
@@ -150,7 +193,7 @@ function showTransferHistory(message = '') {
   return loadTransferHistory();
 }
 
-const transferPageSize = 5;
+const transferPageSize = 10;
 let transferPage = 1, transferRows = [], transferHistoryLoadId = 0;
 
 async function loadTransferHistory() {
@@ -178,19 +221,72 @@ function changeTransferPage(direction) {
   transferPage += direction;
   renderTransferPage();
 }
+let adjustmentItems = [];
+
+function readAdjustmentItem() {
+  const input = $('aSku').value.trim();
+  const sku = exactProduct(adjustmentProducts, input)?.sku || input;
+  const location_code = $('aLoc').value;
+  const qty = Number($('aQty').value);
+  if (!sku || !location_code || !Number.isSafeInteger(qty) || qty <= 0) {
+    throw new Error('ระบุสินค้า Location และจำนวนเต็มตั้งแต่ 1 ขึ้นไป');
+  }
+  return {sku, location_code, qty, direction:$('aDirection').value, lot_no:$('aLot').value.trim()};
+}
+
+function renderAdjustmentItems() {
+  const names = new Map(adjustmentProducts.map(p => [p.sku,p.name]));
+  $('adjustmentItems').innerHTML = adjustmentItems.length ? `<h4>สินค้าในคำขอ (${adjustmentItems.length} รายการ)</h4>` +
+    table(['SKU','สินค้า','Location','Lot','ประเภท','จำนวน','จัดการ'], adjustmentItems.map((x,i) =>
+      `<tr><td>${esc(x.sku)}</td><td>${esc(names.get(x.sku)||'-')}</td><td>${esc(x.location_code)}</td>
+       <td>${esc(x.lot_no||'-')}</td><td>${badge(x.direction)}</td><td>${quantityEditor("adjustment",i,x.qty)}</td>
+       <td><button class="mini" onclick="editLine('adjustment',${i})">แก้ไข</button> <button class="ghost" onclick="removeAdjustmentItem(${i})">ลบ</button></td></tr>`)) : '';
+}
+
+function removeAdjustmentItem(i) {
+  adjustmentItems.splice(i,1);
+  renderAdjustmentItems();
+}
+
+function adjustmentError(e) {
+  $('adjustmentMsg').className = 'msg error';
+  $('adjustmentMsg').textContent = e.message;
+}
+
+function addAdjustmentItem() {
+  try {
+    storeLine(adjustmentItems,readAdjustmentItem());
+    renderAdjustmentItems();
+    ['aSku','aQty','aLot'].forEach(id => $(id).value = '');
+    $('adjustmentMsg').textContent = '';
+    $('aSku').focus();
+  } catch (e) { adjustmentError(e); }
+}
+
 async function submitAdjustment() {
   if ($('adjustmentSubmit').disabled) return;
-  $('adjustmentSubmit').disabled = true;
   try {
-    await postAction('/api/adjustments',{sku:$('aSku').value,location_code:$('aLoc').value,lot_no:$('aLot').value.trim(),direction:$('aDirection').value,qty:Number($('aQty').value),reference:$('aRef').value,reason_code:$('aReason').value,note:$('aNote').value},'adjustmentMsg');
-    await showAdjustmentHistory('ส่งคำขอปรับสต็อกแล้ว รออนุมัติ');
-  } catch (e) { alert(e.message); } finally { $('adjustmentSubmit').disabled = false; }
+    const items = [...adjustmentItems];
+    if (!items.length || ['aSku','aQty','aLot'].some(id => $(id).value.trim())) items.push(readAdjustmentItem());
+    if (!confirm('ยืนยันส่งคำขอปรับสต็อก '+items.length+' รายการเพื่อรออนุมัติ?')) return;
+    $('adjustmentSubmit').disabled = true;
+    $('adjustmentForm').inert = true;
+    const result = await postAction('/api/adjustments', {
+      items, reference:$('aRef').value.trim(), reason_code:$('aReason').value.trim(), note:$('aNote').value.trim()
+    },'adjustmentMsg');
+    await showAdjustmentHistory(`ส่งคำขอ ${result.reference} แล้ว · ${items.length} รายการ รออนุมัติ`);
+  } catch (e) { adjustmentError(e); } finally {
+    $('adjustmentSubmit').disabled = false;
+    $('adjustmentForm').inert = false;
+  }
 }
 
 let adjustmentProducts = [];
 async function openAdjustmentForm() {
   if ($('adjustmentSubmit').disabled) return;
   ['aSku','aLoc','aLot','aQty','aRef','aNote','aReason'].forEach(id => $(id).value = '');
+  adjustmentItems = [];
+  renderAdjustmentItems();
   $('aDirection').value = 'IN';
   $('adjustmentMsg').textContent = '';
   $('adjustmentMsg').className = 'msg';
@@ -210,15 +306,16 @@ async function openAdjustmentForm() {
 }
 
 function showAdjustmentHistory(message = '') {
+  closeAdjustmentDetail();
   $('adjustmentForm').classList.add('hidden');
   $('adjustmentHistory').classList.remove('hidden');
-  $('pageSub').textContent = 'อนุมัติ/ปฏิเสธการปรับ Stock';
+  $('pageSub').textContent = 'รายการคำขอปรับสต็อก';
   $('adjustmentHistoryMsg').className = 'msg success';
   $('adjustmentHistoryMsg').textContent = message;
   return loadAdjustments();
 }
 
-const adjustmentPageSize = 5;
+const adjustmentPageSize = 10;
 let adjustmentRows = [], adjustmentPage = 1, adjustmentLoadId = 0;
 
 async function loadAdjustments(page = 1) {
@@ -227,7 +324,7 @@ async function loadAdjustments(page = 1) {
   adjustmentPage = page;
   $('adjustmentTable').textContent = 'กำลังโหลดคำขอปรับสต็อก...';
   try {
-    const rows = await historyData('adjustmentTable', '/api/adjustments');
+    const rows = await historyData('adjustmentTable', '/api/adjustments?documents=1');
     if (loadId !== adjustmentLoadId) return;
     adjustmentRows = rows || [];
     renderAdjustmentPage();
@@ -237,12 +334,57 @@ async function loadAdjustments(page = 1) {
   }
 }
 
+let adjustmentDetailNo = null, adjustmentTrigger;
+function closeAdjustmentDetail() {
+  if (adjustmentDetailNo!==null) queueMicrotask(()=>adjustmentTrigger?.focus());
+  adjustmentDetailNo = null;
+  $('adjustmentDetail').classList.add('hidden');
+  $('adjustmentHistory').classList.remove('hidden');
+  $('pageSub').textContent = 'รายการคำขอปรับสต็อก';
+}
+
 function renderAdjustmentPage() {
-  const rows = adjustmentRows.map(x => {
-    const can = me && ['ADMIN','SUPERVISOR'].includes(me.role) && x.status === 'PENDING';
-    return `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${esc(x.document_no)}</td><td>${esc(x.product?.sku)}</td><td>${esc(x.location?.code)}</td><td>${esc(x.lot_no || "-")}</td><td>${badge(x.direction)}</td><td>${fmt(x.qty)}</td><td>${esc(x.reason_code || '-')}</td><td>${badge(x.status)}</td><td>${esc(x.requested_by || '-')}</td><td>${can ? `<button class="mini" onclick="adjAction('${esc(x.id)}','approve')">Approve</button> <button class="mini danger" onclick="adjAction('${esc(x.id)}','reject')">Reject</button>` : '-'}</td></tr>`;
+  const docs = new Map();
+  for (const x of adjustmentRows) {
+    if (!docs.has(x.document_no)) docs.set(x.document_no, []);
+    docs.get(x.document_no).push(x);
+  }
+  const groups = [...docs.values()];
+  const rows = groups.map((lines,i) => {
+    const h = lines[0];
+    const statuses = [...new Set(lines.map(x => x.status))].map(badge).join(' ');
+    const skus = lines.map(x => x.product?.sku).join(', ');
+    return `<tr><td data-search-date="${dateSearchValue(h.created_at)}">${dateFmt(h.created_at)}</td>
+      <td>${esc(h.document_no)}</td><td>${esc(skus)}</td><td>${lines.length}</td><td>${statuses}</td>
+      <td>${esc(h.requested_by||'-')}</td><td><button class="ghost" data-adjustment="${i}">ดูรายละเอียด</button></td></tr>`;
   });
-  renderSearchTable('adjustmentTable', table(['วันที่','เอกสาร','SKU','Location','Lot','ประเภท','จำนวน','เหตุผล','สถานะ','ผู้ขอ','ดำเนินการ'], rows), {page: adjustmentPage, pageSize: adjustmentPageSize, onPage: page => { adjustmentPage = page; }});
+  renderSearchTable('adjustmentTable', table(['วันที่','เอกสาร','SKU','จำนวนรายการ','สถานะ','ผู้ขอ','ดำเนินการ'], rows),
+    {page: adjustmentPage, pageSize: adjustmentPageSize, onPage: page => { adjustmentPage = page; }});
+  $('adjustmentTable').onclick = event => {
+    const button = event.target.closest('button[data-adjustment]');
+    if (button) {adjustmentTrigger=button; openAdjustmentDetail(groups[button.dataset.adjustment]); $('adjustmentDetail').querySelector('button').focus();}
+  };
+  if (adjustmentDetailNo !== null) {
+    if (docs.has(adjustmentDetailNo)) openAdjustmentDetail(docs.get(adjustmentDetailNo));
+    else closeAdjustmentDetail();
+  }
+}
+
+function openAdjustmentDetail(lines) {
+  adjustmentDetailNo = lines[0].document_no;
+  $('adjustmentHistory').classList.add('hidden');
+  $('adjustmentDetail').classList.remove('hidden');
+  $('pageSub').textContent = 'รายละเอียดคำขอปรับสต็อก';
+  $('adjustmentDetailTitle').textContent = 'คำขอ ' + adjustmentDetailNo + ' · ' + lines.length + ' รายการ';
+  $('adjustmentDetailNote').textContent = lines[0].note || '';
+  const h=lines[0];
+  $('adjustmentSummary').innerHTML = [['เอกสาร',h.document_no],['วันที่',dateFmt(h.created_at)],['ผู้ขอ',h.requested_by],['รหัสเหตุผล',h.reason_code]].map(([label,value])=>`<div><small>${label}</small> ${esc(value||'-')}</div>`).join('');
+  documentActions('adjustmentDocActions','ใบปรับสต็อก',lines);
+  const rows = lines.map(x => {
+    const can = me && ['ADMIN','SUPERVISOR'].includes(me.role) && x.status === 'PENDING';
+    return `<tr><td data-search-date="${dateSearchValue(x.created_at)}">${dateFmt(x.created_at)}</td><td>${x.line_no}</td><td>${esc(x.product?.sku)} · ${esc(x.product?.name||"-")}</td><td>${esc(x.location?.code)}</td><td>${esc(x.lot_no || "-")}</td><td>${badge(x.direction)}</td><td>${fmt(x.qty)}</td><td>${esc(x.reason_code || '-')}</td><td>${badge(x.status)}</td><td>${esc(x.requested_by || '-')}</td><td>${can ? `<button class="mini" onclick="adjAction('${esc(x.id)}','approve')">อนุมัติ</button> <button class="mini danger" onclick="adjAction('${esc(x.id)}','reject')">ปฏิเสธ</button>` : '-'}</td></tr>`;
+  });
+  $('adjustmentDetailTable').innerHTML = table(['วันที่','#','สินค้า','Location','Lot','ประเภท','จำนวน','เหตุผล','สถานะ','ผู้ขอ','ดำเนินการ'], rows);
 }
 
 function changeAdjustmentPage(direction) {
@@ -268,7 +410,7 @@ function addReceiveItem(focus = true) {
       <button class="ghost" onclick="openScanner('${skuId}')">สแกน</button></div></td>
     <td data-product-name>–</td>
     <td><select data-field="location" aria-label="Location">${receiveLocationOptions()}</select></td>
-    <td><input data-field="qty" type="number" min="0" step="any" aria-label="จำนวนรับ" oninput="updateReceivePreview(this)"></td>
+    <td><input data-field="qty" type="number" min="1" step="1" inputmode="numeric" aria-label="จำนวนรับ" oninput="updateReceivePreview(this)"></td>
     <td><select data-unit aria-label="หน่วยรับ" disabled onchange="updateReceiveConversion(this)">
       <option value="">เลือกสินค้าก่อน</option></select></td>
     <td><label data-conversion><input data-factor type="number" readonly aria-label="จำนวนหน่วยสต็อกต่อหน่วยรับ"><small></small></label>
@@ -330,7 +472,7 @@ function updateReceivePreview(input) {
   const factor = row.querySelector('[data-factor]').valueAsNumber;
   const total = qty * factor;
   row.querySelector('[data-stock-preview]').textContent =
-    unit && qty > 0 && factor > 0 && Number.isFinite(total) && total > 0
+    unit && Number.isSafeInteger(qty) && qty > 0 && Number.isSafeInteger(factor) && factor > 0 && Number.isSafeInteger(total) && total > 0
       ? `จำนวนเข้าสต็อก ${total.toLocaleString(undefined, {maximumSignificantDigits: 15})} ${unit}` : '';
 }
 
@@ -341,9 +483,9 @@ function readReceiveItems() {
     const [sku, location, qty, lot, mfg, exp] = fields.map(field => field.value.trim());
     if (!sku && !location && !qty && !lot && !mfg && !exp) return;
     const amount = Number(qty);
-    if (!sku || !location || !Number.isFinite(amount) || amount <= 0) {
+    if (!sku || !location || !Number.isSafeInteger(amount) || amount <= 0) {
       fields[!sku ? 0 : !location ? 1 : 2].focus();
-      throw new Error(`แถวที่ ${index + 1} กรุณาระบุ SKU หรือ Barcode, Location และจำนวนที่มากกว่า 0`);
+      throw new Error(`แถวที่ ${index + 1} กรุณาระบุ SKU หรือ Barcode, Location และจำนวนเต็มตั้งแต่ 1 ขึ้นไป`);
     }
     if (mfg && exp && exp < mfg) {
       fields[5].focus();
@@ -352,7 +494,7 @@ function readReceiveItems() {
     const select = row.querySelector('[data-unit]');
     const factor = row.querySelector('[data-factor]');
     const convert = !select.disabled && select.value !== select.dataset.base;
-    if (convert && (!Number.isFinite(factor.valueAsNumber) || factor.valueAsNumber <= 0)) {
+    if (convert && (!Number.isSafeInteger(factor.valueAsNumber) || factor.valueAsNumber <= 0 || !Number.isSafeInteger(amount * factor.valueAsNumber))) {
       select.focus();
       throw new Error(`แถวที่ ${index + 1} กรุณาตรวจสอบอัตราแปลงใน Product Master`);
     }
@@ -371,6 +513,7 @@ async function submitReceive() {
   if ($('receiveSubmit').disabled) return;
   try {
     const items = readReceiveItems();
+    if (!confirm('ยืนยันรับสินค้า '+items.length+' รายการเข้าสต็อกทันที?')) return;
     $('receiveSubmit').disabled = true;
     $('receiveFields').inert = true;
     const result = await postAction('/api/receive', {
@@ -458,7 +601,7 @@ const receiveHeaders = ['วันที่รับ','เอกสารอ้�
 function groupReceipts(rows) {
   const groups = new Map();
   for (const row of rows) {
-    const key = row.receipt_id || (row.reference
+    const key = row.history_key || row.document_id || row.receipt_id || (row.reference
       ? JSON.stringify([row.reference, row.created_at?.slice(0, 10), row.supplier_code, row.created_by, row.reason_code, row.note])
       : 'row:' + row.id);
     if (!groups.has(key)) groups.set(key, []);
@@ -502,7 +645,7 @@ function renderReceivePage() {
     const keywords = lines.flatMap(x => [x.product?.sku, x.product?.name, x.product?.barcode,
       x.location?.warehouse_code, x.location?.code, x.lot_no]).join(' ');
     return `<tr><td data-search-date="${dateSearchValue(header.created_at)}">${dateFmt(header.created_at)}</td>
-      <td>${esc(header.reference || '-')}${header.reversed_by ? ' · กลับรายการแล้ว' : ''}</td><td>${esc(supplier)}</td>
+      <td>${esc(header.reference || '-')} ${badge(header.reversed_by?'REVERSED':'SAVED')}</td><td>${esc(supplier)}</td>
       <td>${lines.length} รายการ<span hidden> ${esc(keywords)}</span></td>
       <td>${esc(total)}</td><td>${esc(header.created_by || '-')}</td>
       <td><button class="ghost" onclick="openReceiveDetail(${index}, this)">ดูรายละเอียด</button></td></tr>`;
@@ -517,7 +660,7 @@ function openReceiveDetail(index, trigger) {
   receiveDetailTrigger = trigger;
   documentActions('receiveDocActions', 'ใบรับสินค้า', lines, showReceiveHistory);
   const fields = [['เอกสารอ้างอิง', header.reference], ['วันที่รับ', dateFmt(header.created_at)],
-    ['ผู้ขาย', supplier], ['ผู้รับ', header.created_by], ['Reason Code', header.reason_code], ['จำนวนรับรวม', total]];
+    ['ผู้ขาย', supplier], ['ผู้รับ', header.created_by], ['รหัสเหตุผล', header.reason_code], ['จำนวนรับรวม', total]];
   if (header.note) fields.push(['หมายเหตุ', header.note]);
   $('receiveSummary').innerHTML = fields.map(([label, value]) =>
     `<div><small>${label}</small><div>${esc(value || '-')}</div></div>`).join('');
@@ -617,7 +760,7 @@ function selectedIssueItem() { return issueChoices.find(x => x.key === issueChoi
 
 function updateIssueAvailable() {
   const item = selectedIssueItem(), qty = Number($('iQty').value);
-  const valid = item && Number.isFinite(qty) && qty > 0 && qty <= item.qty;
+  const valid = item && Number.isSafeInteger(qty) && qty > 0 && qty <= item.qty;
   $('iQty').max = String(item?.qty || 0);
   $('iQty').disabled = !item || issueLoading || issueSaving;
   $('iLoc').disabled = issueLoading || issueSaving || !issueInventory.some(x => Number(x.qty)>0);
@@ -626,7 +769,7 @@ function updateIssueAvailable() {
   $('issueAdd').disabled = issueLoading || issueSaving || !item;
   $('issueSubmit').disabled = issueLoading || issueSaving;
   $('issueSubmit').textContent = issueSaving ? 'กำลังบันทึก...' : issueLoading ? 'กำลังโหลดสต็อก...' : issueLines.length ? 'ยืนยันเบิก ' + issueLines.length + ' รายการ' : 'ยืนยันเบิกสินค้า';
-  $('issueAvailable').textContent = issueLoading ? 'กำลังโหลด Inventory...' : !issueInventory.some(x => Number(x.qty)>0) ? 'ไม่มีสินค้าคงเหลือให้เบิก' : !item ? 'เลือก Location และรายการสินค้าเพื่อเบิก' : `เบิกได้สูงสุด ${fmt(item.qty)} ${item.stock.product.unit}${valid ? '' : ' — ระบุจำนวนมากกว่า 0 และไม่เกินยอดคงเหลือ'}`;
+  $('issueAvailable').textContent = issueLoading ? 'กำลังโหลด Inventory...' : !issueInventory.some(x => Number(x.qty)>0) ? 'ไม่มีสินค้าคงเหลือให้เบิก' : !item ? 'เลือก Location และรายการสินค้าเพื่อเบิก' : `เบิกได้สูงสุด ${fmt(item.qty)} ${item.stock.product.unit}${valid ? '' : ' — ระบุจำนวนเต็มตั้งแต่ 1 ขึ้นไป และไม่เกินยอดคงเหลือ'}`;
   $('issueSummary').textContent = item ? `${item.stock.product.name} • ${item.stock.location.code} • Lot: ${item.lot || '-'} • จำนวน ${fmt(qty)} ${item.stock.product.unit}` : '';
   if (item) $('issueSummary').textContent += $('iPurpose').value === 'CUSTOMER' ? ' • ลูกค้า: ' + ($('iCustomer').value ? $('iCustomer').selectedOptions[0].textContent : 'ยังไม่ได้เลือก') : ' • เบิกใช้ภายใน';
 }
@@ -635,8 +778,8 @@ let issueLines = [], issueDirty = false;
 function renderIssueCart() {
   $('issueCart').innerHTML = issueLines.length ? table(['SKU','สินค้า','Location','Lot','จำนวน','หน่วย','จัดการ'],
     issueLines.map((x,i) => `<tr><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td>${esc(x.location_code)}</td>
-      <td>${esc(x.lot_no || '-')}</td><td>${countNumber(x.qty)}</td><td>${esc(x.unit)}</td>
-      <td><button class="mini danger" onclick="issueLines.splice(${i},1);renderIssueCart()">ลบ</button></td></tr>`)) : '';
+      <td>${esc(x.lot_no || '-')}</td><td>${quantityEditor("issue",i,x.qty)}</td><td>${esc(x.unit)}</td>
+      <td><button class="mini" onclick="editLine('issue',${i})">แก้ไข</button> <button class="mini danger" onclick="issueLines.splice(${i},1);renderIssueCart()">ลบ</button></td></tr>`)) : '';
   $('issueSubmit').textContent = issueLines.length ? `ยืนยันเบิก ${issueLines.length} รายการ` : 'ยืนยันเบิกสินค้า';
 }
 
@@ -649,11 +792,13 @@ function addIssueLine() {
     return false;
   };
   if (!item) return fail('กรุณาเลือก Location สินค้า และ Lot ที่ต้องการเบิก');
-  const previous = issueLines.find(x => x.key === item.key);
-  if (!Number.isFinite(qty) || qty <= 0 || (previous?.qty || 0) + qty > item.qty)
+  const previous = issueLines.find(x => x!==editingLine && x.key === item.key);
+  if (!Number.isSafeInteger(qty) || qty <= 0) return fail('จำนวนเบิกต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป');
+  if ((previous?.qty || 0) + qty > item.qty)
     return fail('ตรวจสอบจำนวนเบิก รวมในเอกสารได้ไม่เกิน ' + countNumber(item.qty) + ' ' + item.stock.product.unit);
+  if (previous && editingLine) return fail('สินค้านี้มีอยู่แล้ว กรุณาแก้จำนวนในรายการเดิม');
   if (previous) previous.qty += qty;
-  else issueLines.push({key: item.key, sku: item.stock.product.sku, name: item.stock.product.name,
+  else storeLine(issueLines,{key: item.key, sku: item.stock.product.sku, name: item.stock.product.name,
     unit: item.stock.product.unit, location_code: item.stock.location.code, qty, lot_no: item.lot});
   $('issueMsg').textContent = '';
   issueChoiceKey = '';
@@ -697,7 +842,7 @@ async function submitIssue() {
   }
 }
 
-const issuePageSize = 5;
+const issuePageSize = 10;
 let issuePage = 1, issueRows = [], issueHistoryLoadId = 0;
 
 async function loadIssueHistory() {
@@ -777,6 +922,7 @@ async function loadIssueCustomers() {
 }
 
 function showIssueHistory(message = '') {
+  $('issueDetail').classList.add('hidden');
   $('issueForm').classList.add('hidden');
   $('issueHistory').classList.remove('hidden');
   $('pageSub').textContent = 'ประวัติการเบิกสินค้า';
@@ -992,7 +1138,7 @@ function updateCountPreview() {
   $('countSubmit').disabled = busy || (!countLines.length && !raw.trim());
   $('countSubmit').textContent = countLoading ? 'กำลังโหลด...' : countSaving ? 'กำลังบันทึก...' : 'บันทึกผลตรวจนับ';
   $('countSystem').textContent = selection ? `ยอดในระบบ ${fmt(selection.qty)} ${selection.product.unit}` : !$('cLoc').value ? 'เลือก Location เพื่อเริ่มตรวจนับ (รวมรายการที่ยอดเป็น 0)' : 'ไม่มีสินค้าที่เลือกได้ในรูปแบบนี้ หรือยังไม่ได้เลือกสินค้า';
-  $('countDifference').textContent = !selection || !raw.trim() ? '' : !Number.isFinite(qty) || qty < 0 ? 'กรุณาระบุจำนวนตั้งแต่ 0 ขึ้นไป' : `ผลต่าง ${fmt(qty - selection.qty)} ${selection.product.unit} — ${qty === selection.qty ? 'ยอดตรงกับระบบ' : 'ต้องขออนุมัติปรับยอดก่อนเปลี่ยนสต็อก'}`;
+  $('countDifference').textContent = !selection || !raw.trim() ? '' : !Number.isSafeInteger(qty) || qty < 0 ? 'กรุณาระบุจำนวนเต็มตั้งแต่ 0 ขึ้นไป' : `ผลต่าง ${fmt(qty - selection.qty)} ${selection.product.unit} — ${qty === selection.qty ? 'ยอดตรงกับระบบ' : 'ต้องขออนุมัติปรับยอดก่อนเปลี่ยนสต็อก'}`;
 }
 
 function countError(message, field) {
@@ -1009,15 +1155,15 @@ function addCountLine() {
   const {product, location, qty} = selection;
   const counted = $('cQty').valueAsNumber;
   const lot = $('cLot').value;
-  if (!Number.isFinite(counted) || counted < 0) return countError('กรุณากรอกจำนวนตั้งแต่ 0 ขึ้นไป', $('cQty'));
-  if (countLines.some(x => x.product.id === product.id && x.location.id === location.id &&
+  if (!Number.isSafeInteger(counted) || counted < 0) return countError('กรุณากรอกจำนวนเต็มตั้งแต่ 0 ขึ้นไป', $('cQty'));
+  if (countLines.some(x => x!==editingLine && x.product.id === product.id && x.location.id === location.id &&
       (!lot || !x.lot_no || x.lot_no === lot))) {
     return countError('ตรวจนับซ้ำ หรือเลือกยอดรวมและราย Lot ของสินค้าเดียวกันใน Location นี้แล้ว', $('cLot'));
   }
   if (!lot && counted !== qty && countLots.some(x => x.product_id === product.id && x.location_id === location.id && x.qty > 0)) {
     return countError('ยอดต่างจากระบบ กรุณาเลือก Lot ที่ตรวจนับ', $('cLot'));
   }
-  countLines.push({product, location, unit: product.unit, lot_no: lot, system_qty: qty, counted_qty: counted, difference: counted - qty});
+  storeLine(countLines,{product, location, unit: product.unit, lot_no: lot, system_qty: qty, counted_qty: counted, difference: counted - qty});
   $('stockCountMsg').textContent = '';
   renderCountLines();
   chooseCountProduct(null, false);
@@ -1049,12 +1195,12 @@ function countItemsTable(lines, detail = false) {
     const values = [index + 1, x.product?.sku, x.product?.name, x.location?.code, x.lot_no || '-',
       x.unit || x.product?.unit, countNumber(x.system_qty), countNumber(x.counted_qty)];
     const diff = x.difference;
-    const canReview = detail && x.adjustment_id && x.status === 'PENDING_APPROVAL' && ['ADMIN','SUPERVISOR'].includes(me?.role);
+    const canReview = detail && hasMenu('adjustment') && x.adjustment_id && x.status === 'PENDING_APPROVAL' && ['ADMIN','SUPERVISOR'].includes(me?.role);
     let actions = '-';
-    if (!detail) actions = `<button class="mini danger" onclick="removeCountLine(${index})">ลบ</button>`;
+    if (!detail) actions = `<button class="mini" onclick="editLine('count',${index})">แก้ไข</button> <button class="mini danger" onclick="removeCountLine(${index})">ลบ</button>`;
     else if (canReview) actions = `<button class="mini" onclick="reviewCountLine(${index},'approve')">อนุมัติ</button>
       <button class="mini danger" onclick="reviewCountLine(${index},'reject')">ปฏิเสธ</button>`;
-    return `<tr>${values.map(v => `<td>${esc(v)}</td>`).join('')}
+    return `<tr>${values.map((v,i) => `<td>${!detail&&i===7?quantityEditor('count',index,x.counted_qty):esc(v)}</td>`).join('')}
       <td class="${diff < 0 ? 'count-short' : diff > 0 ? 'count-over' : ''}">${diff > 0 ? '+' : ''}${countNumber(diff)}</td>
       ${detail ? '<td>' + badge(x.status) + '</td>' : ''}<td>${actions}</td></tr>`;
   }));
@@ -1121,7 +1267,7 @@ function showCountHistory(message = '') {
   return loadStockCounts();
 }
 
-const countHistoryPageSize = 5;
+const countHistoryPageSize = 10;
 let countHistoryRows = [], countHistoryPage = 1, countHistoryLoadId = 0;
 
 async function loadStockCounts() {
@@ -1165,13 +1311,15 @@ function renderCountHistory() {
     return `<tr><td data-search-date="${dateSearchValue(header.created_at)}">${dateFmt(header.created_at)}</td>
       <td>${esc(header.document_no)}</td><td>${lines.length}<span hidden> ${esc(keywords)}</span></td>
       <td>${lines.length - different}</td><td>${different}</td><td>${badge(countDocumentStatus(lines))}</td>
-      <td>${esc(header.created_by)}</td><td><button class="ghost" onclick="openCountDetail(${index})">ดูรายละเอียด</button></td></tr>`;
+      <td>${esc(header.created_by)}</td><td><button class="ghost" onclick="openCountDetail(${index},this)">ดูรายละเอียด</button></td></tr>`;
   });
   renderSearchTable('stockCountTable', table(['วันที่นับ','เอกสาร','รายการสินค้า','ตรงกัน','มีผลต่าง','สถานะ','ผู้ตรวจนับ','ดำเนินการ'], rows),
     {page: countHistoryPage, pageSize: countHistoryPageSize, onPage: page => { countHistoryPage = page; }});
 }
 
-function openCountDetail(index) {
+let countTrigger;
+function openCountDetail(index,trigger) {
+  countTrigger=trigger;
   activeCountDocument = countHistoryRows[index];
   documentActions('countDocActions','ใบตรวจนับ',activeCountDocument);
   $('countHistory').classList.add('hidden');
@@ -1186,7 +1334,7 @@ function renderCountDetail() {
   const lines = activeCountDocument;
   const header = lines[0];
   const fields = [['เลขที่เอกสาร', header.document_no], ['วันที่นับ', dateFmt(header.created_at)],
-    ['ผู้ตรวจนับ', header.created_by], ['เหตุผล', header.reason_code], ['สถานะ', countDocumentStatus(lines)],
+    ['ผู้ตรวจนับ', header.created_by], ['เหตุผล', header.reason_code], ['สถานะ', statusText(countDocumentStatus(lines))],
     ['ผลตรวจนับ', countTotals(lines)]];
   $('countSummary').innerHTML = fields.map(([label, value]) =>
     `<div><small>${label}</small><div>${esc(value || '-')}</div></div>`).join('');
@@ -1194,6 +1342,7 @@ function renderCountDetail() {
 }
 
 function closeCountDetail() {
+  queueMicrotask(()=>countTrigger?.focus());
   activeCountDocument = null;
   $('countDetail').classList.add('hidden');
   $('countHistory').classList.remove('hidden');
@@ -1208,11 +1357,13 @@ async function reviewCountLine(index, action) {
   $('countDetailTable').inert = true;
   const message = $('countDetailMsg');
   try {
-    await api('/api/adjustments/' + encodeURIComponent(line.adjustment_id) + '/' + action, {method:'POST'});
+    const review = await api('/api/adjustments/' + encodeURIComponent(line.adjustment_id) + '/' + action, {method:'POST'});
+    line.review = review.data;
     line.status = action === 'approve' ? 'COMPLETED' : 'REJECTED';
     loadDashboard();
     if (countHistoryRows.includes(lines)) renderCountHistory();
     if (activeCountDocument === lines) {
+      documentActions('countDocActions','ใบตรวจนับ',lines);
       renderCountDetail();
       message.className = 'msg success';
       message.textContent = verb + 'แล้ว';

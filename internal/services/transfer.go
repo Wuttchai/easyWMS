@@ -37,7 +37,7 @@ func TransferDocument(db *gorm.DB, req TransferDocumentRequest) (string, error) 
 		}
 		for index, item := range req.Items {
 			err := TransferStock(tx, TransferRequest{
-				documentID: documentID, SKU: item.SKU, FromLocation: item.FromLocation, ToLocation: item.ToLocation, Qty: item.Qty,
+				LotNo: item.LotNo, documentID: documentID, SKU: item.SKU, FromLocation: item.FromLocation, ToLocation: item.ToLocation, Qty: item.Qty,
 				Reference: reference, ReasonCode: req.ReasonCode, Note: req.Note, CreatedBy: req.CreatedBy,
 			})
 			if err != nil {
@@ -51,7 +51,7 @@ func TransferDocument(db *gorm.DB, req TransferDocumentRequest) (string, error) 
 
 func TransferStock(db *gorm.DB, req TransferRequest) error {
 	if !validQuantity(req.Qty) {
-		return errors.New("quantity must be greater than zero")
+		return errors.New("จำนวนสินค้าต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป")
 	}
 	if req.FromLocation == req.ToLocation {
 		return errors.New("source and destination must differ")
@@ -85,7 +85,10 @@ func TransferStock(db *gorm.DB, req TransferRequest) error {
 		if _, err := untrackedStock(tx, b); err != nil {
 			return err
 		}
-		if err := transferLots(tx, p.ID, from.ID, to.ID, req.Qty, req.Reference, req.ReasonCode, req.CreatedBy, req.documentID); err != nil {
+		if req.Qty > models.MaxStockQuantity-b.Qty {
+			return errors.New("ยอดปลายทางเกินขอบเขตจำนวนเต็มที่รองรับ")
+		}
+		if err := transferLots(tx, p.ID, from.ID, to.ID, req.Qty, req.Reference, req.ReasonCode, req.CreatedBy, req.documentID, req.LotNo); err != nil {
 			return err
 		}
 		a.Qty -= req.Qty

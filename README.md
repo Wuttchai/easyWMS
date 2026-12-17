@@ -37,7 +37,7 @@
 
 | Username | Password | Role |
 |---|---|---|
-| `admin` | `admin123` | ADMIN |
+| `admin` | `admin` | ADMIN |
 | `supervisor` | `supervisor123` | SUPERVISOR |
 | `operator` | `operator123` | WAREHOUSE |
 
@@ -201,6 +201,10 @@ GET  /api/products/:sku/label
 - Browser บางรุ่นไม่มี `BarcodeDetector`; สามารถใช้ USB/Bluetooth scanner ที่ยิงค่าเข้า input ได้เหมือน Keyboard
 - Product CSV ใช้ CSV เพื่อให้ Demo V3 ไม่ต้องเพิ่ม library Excel ภายนอกอีกตัว ถ้าจะใช้จริงสามารถเปลี่ยนเป็น `.xlsx` ด้วย `excelize`
 - V3 เป็น sales/demo prototype ยังไม่ควรเปิด Public Internet โดยไม่เพิ่ม Production security, validation, backup, observability และ HTTPS
+
+## จำนวนสินค้า
+
+รับ เบิก ย้าย ปรับสต็อก และอัตราแปลงหน่วยรับใช้จำนวนเต็มตั้งแต่ 1 ขึ้นไป ยอดตรวจนับและสต็อกขั้นต่ำใช้จำนวนเต็มตั้งแต่ 0 ขึ้นไป กฎนี้รวมถึงการนำเข้า CSV และ API หากมีรายการทศนิยมให้แก้จำนวนก่อนบันทึก ระบบไม่ปัดเศษให้
 
 ## การปรับยอดและตรวจนับตาม Lot
 

@@ -78,6 +78,7 @@ type Customer struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 type Employee struct {
+	Menus          []string  `gorm:"serializer:json;type:jsonb" json:"menus"`
 	SessionVersion int       `json:"-" gorm:"not null;default:0"`
 	ID             uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
 	Code           string    `gorm:"uniqueIndex;not null" json:"code"`
@@ -131,6 +132,9 @@ type InventoryLot struct {
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
 type StockMovement struct {
+	HistoryKey   string     `gorm:"->;-:migration" json:"history_key,omitempty"`
+	ReversalUser string     `gorm:"->;-:migration" json:"reversal_user,omitempty"`
+	ReversalTime *time.Time `gorm:"->;-:migration" json:"reversal_time,omitempty"`
 	DocumentID   string     `gorm:"index" json:"document_id,omitempty"`
 	ReversedBy   string     `json:"reversed_by,omitempty"`
 	ReceiveUnit  string     `json:"receive_unit,omitempty"`
@@ -161,28 +165,30 @@ type StockMovement struct {
 	Location     Location   `json:"location"`
 }
 type StockCount struct {
-	LotNo        string     `json:"lot_no"`
-	ID           uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
-	DocumentNo   string     `gorm:"uniqueIndex:ux_count_document_line;not null" json:"document_no"`
-	LineNo       int        `gorm:"uniqueIndex:ux_count_document_line;not null;default:1" json:"line_no"`
-	ReasonCode   string     `json:"reason_code"`
-	Unit         string     `json:"unit"`
-	ProductID    uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`
-	LocationID   uuid.UUID  `gorm:"type:uuid;index" json:"location_id"`
-	SystemQty    float64    `json:"system_qty"`
-	CountedQty   float64    `json:"counted_qty"`
-	Difference   float64    `json:"difference"`
-	Status       string     `gorm:"not null" json:"status"`
-	AdjustmentID *uuid.UUID `gorm:"type:uuid" json:"adjustment_id"`
-	CreatedBy    string     `json:"created_by"`
-	CreatedAt    time.Time  `json:"created_at"`
-	Product      Product    `json:"product"`
-	Location     Location   `json:"location"`
+	Review       *Adjustment `gorm:"foreignKey:AdjustmentID;-:migration" json:"review,omitempty"`
+	LotNo        string      `json:"lot_no"`
+	ID           uuid.UUID   `gorm:"type:uuid;primaryKey" json:"id"`
+	DocumentNo   string      `gorm:"uniqueIndex:ux_count_document_line;not null" json:"document_no"`
+	LineNo       int         `gorm:"uniqueIndex:ux_count_document_line;not null;default:1" json:"line_no"`
+	ReasonCode   string      `json:"reason_code"`
+	Unit         string      `json:"unit"`
+	ProductID    uuid.UUID   `gorm:"type:uuid;index" json:"product_id"`
+	LocationID   uuid.UUID   `gorm:"type:uuid;index" json:"location_id"`
+	SystemQty    float64     `json:"system_qty"`
+	CountedQty   float64     `json:"counted_qty"`
+	Difference   float64     `json:"difference"`
+	Status       string      `gorm:"not null" json:"status"`
+	AdjustmentID *uuid.UUID  `gorm:"type:uuid" json:"adjustment_id"`
+	CreatedBy    string      `json:"created_by"`
+	CreatedAt    time.Time   `json:"created_at"`
+	Product      Product     `json:"product"`
+	Location     Location    `json:"location"`
 }
 type Adjustment struct {
 	LotNo       string     `json:"lot_no"`
 	ID          uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
-	DocumentNo  string     `gorm:"uniqueIndex;not null" json:"document_no"`
+	DocumentNo  string     `gorm:"uniqueIndex:ux_adjustment_document_line;not null" json:"document_no"`
+	LineNo      int        `gorm:"uniqueIndex:ux_adjustment_document_line;not null;default:1" json:"line_no"`
 	ProductID   uuid.UUID  `gorm:"type:uuid;index" json:"product_id"`
 	LocationID  uuid.UUID  `gorm:"type:uuid;index" json:"location_id"`
 	Qty         float64    `json:"qty"`

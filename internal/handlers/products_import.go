@@ -9,7 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"io"
-	"math"
+
 	"net/http"
 	"strconv"
 	"strings"
@@ -137,8 +137,8 @@ func parseProductsCSV(input io.Reader, columns map[string]bool) ([]models.Produc
 		seen[p.SKU] = true
 		if raw := get("min_stock"); raw != "" {
 			p.MinStock, err = strconv.ParseFloat(raw, 64)
-			if err != nil || math.IsNaN(p.MinStock) || math.IsInf(p.MinStock, 0) || p.MinStock < 0 {
-				return nil, fmt.Errorf("CSV row %d: min_stock must be a finite number >= 0", line)
+			if err != nil || !models.WholeQuantity(p.MinStock) {
+				return nil, fmt.Errorf("CSV row %d: min_stock ต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป", line)
 			}
 		}
 		if p.Unit == "" {

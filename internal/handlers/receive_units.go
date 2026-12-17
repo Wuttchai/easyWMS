@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"errors"
-	"math"
+
 	"strings"
 
 	"easywms-demo-v3/internal/models"
@@ -32,8 +32,8 @@ func (h Handler) SaveReceiveUnits(c *gin.Context) {
 		for i := range input.Units {
 			u := &input.Units[i]
 			u.UnitCode = strings.TrimSpace(u.UnitCode)
-			if u.UnitCode == "" || seen[u.UnitCode] || u.Factor <= 0 || math.IsInf(u.Factor, 0) || math.IsNaN(u.Factor) {
-				return errors.New("เลือกหน่วยรับไม่ซ้ำกันและระบุอัตราแปลงมากกว่า 0")
+			if u.UnitCode == "" || seen[u.UnitCode] || u.Factor == 0 || !models.WholeQuantity(u.Factor) {
+				return errors.New("เลือกหน่วยรับไม่ซ้ำกันและระบุอัตราแปลงเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป")
 			}
 			seen[u.UnitCode] = true
 			codes = append(codes, u.UnitCode)

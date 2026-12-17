@@ -3,6 +3,7 @@ package services
 import (
 	"easywms-demo-v3/internal/models"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -10,9 +11,45 @@ import (
 	"time"
 )
 
+type AdjustmentDocumentRequest struct {
+	Items      []AdjustmentRequest `json:"items" binding:"omitempty,dive"`
+	Reference  string              `json:"reference"`
+	ReasonCode string              `json:"reason_code"`
+	Note       string              `json:"note"`
+}
+
+func CreateAdjustmentDocument(db *gorm.DB, req AdjustmentDocumentRequest, user string) ([]models.Adjustment, error) {
+	if len(req.Items) == 0 {
+		return nil, errors.New("at least one adjustment item is required")
+	}
+	rows := make([]models.Adjustment, 0, len(req.Items))
+	err := db.Transaction(func(tx *gorm.DB) error {
+		ref := strings.TrimSpace(req.Reference)
+		for i, item := range req.Items {
+			item.Reference, item.RequestedBy = ref, user
+			item.ReasonCode, item.Note = req.ReasonCode, req.Note
+			row, err := createAdjustmentLine(tx, item, i+1)
+			if err != nil {
+				return fmt.Errorf("item %d (%s): %w", i+1, item.SKU, err)
+			}
+			ref = row.DocumentNo
+			rows = append(rows, *row)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func CreateAdjustment(db *gorm.DB, req AdjustmentRequest) (*models.Adjustment, error) {
+	return createAdjustmentLine(db, req, 1)
+}
+
+func createAdjustmentLine(db *gorm.DB, req AdjustmentRequest, line int) (*models.Adjustment, error) {
 	if !validQuantity(req.Qty) {
-		return nil, errors.New("quantity must be greater than zero")
+		return nil, errors.New("จำนวนสินค้าต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป")
 	}
 	p, l, err := findProductLocation(db, req.SKU, req.LocationCode)
 	if err != nil {
@@ -38,6 +75,7 @@ func CreateAdjustment(db *gorm.DB, req AdjustmentRequest) (*models.Adjustment, e
 	}
 	row := models.Adjustment{ID: uuid.New(), DocumentNo: doc, ProductID: p.ID, LocationID: l.ID, Qty: req.Qty, Direction: dir, ReasonCode: req.ReasonCode, Note: req.Note, Status: "PENDING", RequestedBy: req.RequestedBy}
 	row.LotNo = req.LotNo
+	row.LineNo = line
 	return &row, db.Create(&row).Error
 }
 
@@ -49,6 +87,9 @@ func ApproveAdjustment(db *gorm.DB, id uuid.UUID, user string) (*models.Adjustme
 		}
 		if out.Status != "PENDING" {
 			return errors.New("adjustment is not pending")
+		}
+		if !validQuantity(out.Qty) {
+			return errors.New("ยอดปรับต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป")
 		}
 		if err := lockProduct(tx, out.ProductID); err != nil {
 			return err
@@ -100,6 +141,9 @@ func ApproveAdjustment(db *gorm.DB, id uuid.UUID, user string) (*models.Adjustme
 			}
 			typ = "ADJUST_OUT"
 		} else {
+			if out.Qty > models.MaxStockQuantity-inv.Qty {
+				return errors.New("ยอดปรับรวมเกินขอบเขตจำนวนเต็มที่รองรับ")
+			}
 			inv.Qty += out.Qty
 			if lot != nil {
 				lot.Qty += out.Qty

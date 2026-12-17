@@ -3,7 +3,7 @@ package handlers
 import (
 	"easywms-demo-v3/internal/models"
 	"errors"
-	"math"
+
 	"strings"
 )
 
@@ -28,8 +28,8 @@ func (h Handler) validateMaster(value any) error {
 		if row.Unit == "" {
 			row.Unit = "PCS"
 		}
-		if math.IsNaN(row.MinStock) || math.IsInf(row.MinStock, 0) || row.MinStock < 0 {
-			return errors.New("min_stock must be a finite number >= 0")
+		if !models.WholeQuantity(row.MinStock) {
+			return errors.New("min_stock ต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป")
 		}
 	case *models.Warehouse:
 		return requiredMasterFields(&row.Code, &row.Name)

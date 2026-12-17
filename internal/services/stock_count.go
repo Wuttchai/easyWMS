@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"math"
+
 	"strings"
 	"time"
 )
@@ -42,8 +42,8 @@ func ApplyCountDocument(db *gorm.DB, req CountDocument) ([]models.StockCount, er
 		type pair struct{ product, location uuid.UUID }
 		seen := make(map[pair]map[string]bool)
 		for i, item := range req.Items {
-			if item.CountedQty == nil || math.IsNaN(*item.CountedQty) || math.IsInf(*item.CountedQty, 0) || *item.CountedQty < 0 {
-				return fmt.Errorf("แถวที่ %d กรุณากรอกจำนวนตั้งแต่ 0 ขึ้นไป", i+1)
+			if item.CountedQty == nil || !models.WholeQuantity(*item.CountedQty) || (item.SystemQty != nil && !models.WholeQuantity(*item.SystemQty)) {
+				return fmt.Errorf("แถวที่ %d กรุณากรอกจำนวนเต็มตั้งแต่ 0 ขึ้นไป", i+1)
 			}
 			p, l, err := findProductLocation(tx, item.SKU, item.LocationCode)
 			if err != nil {
@@ -107,6 +107,9 @@ func saveCountLine(tx *gorm.DB, req *models.StockCount, expected *float64) error
 			return errors.New("select a lot when counting tracked stock with a difference")
 		}
 	}
+	if !models.WholeQuantity(systemQty) {
+		return errors.New("ยอดเดิมไม่ใช่จำนวนเต็ม กรุณาตรวจสอบยอด")
+	}
 	if expected != nil && *expected != systemQty {
 		return errors.New("ยอดสต็อกเปลี่ยนระหว่างตรวจนับ กรุณาโหลดข้อมูลใหม่และตรวจนับอีกครั้ง")
 	}
@@ -119,7 +122,7 @@ func saveCountLine(tx *gorm.DB, req *models.StockCount, expected *float64) error
 			dir = "OUT"
 			qty = -diff
 		}
-		adj := models.Adjustment{ID: uuid.New(), DocumentNo: fmt.Sprintf("ADJ-%s-%03d", req.DocumentNo, req.LineNo), ProductID: req.ProductID, LocationID: req.LocationID, LotNo: req.LotNo, Qty: qty, Direction: dir, ReasonCode: req.ReasonCode, Note: fmt.Sprintf("Stock count %.2f -> %.2f", systemQty, req.CountedQty), Status: "PENDING", RequestedBy: req.CreatedBy}
+		adj := models.Adjustment{ID: uuid.New(), DocumentNo: fmt.Sprintf("ADJ-%s-%03d", req.DocumentNo, req.LineNo), ProductID: req.ProductID, LocationID: req.LocationID, LotNo: req.LotNo, Qty: qty, Direction: dir, ReasonCode: req.ReasonCode, Note: fmt.Sprintf("Stock count %.0f -> %.0f", systemQty, req.CountedQty), Status: "PENDING", RequestedBy: req.CreatedBy}
 		if err := tx.Create(&adj).Error; err != nil {
 			return err
 		}

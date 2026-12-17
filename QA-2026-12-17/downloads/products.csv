@@ -1,0 +1,8 @@
+﻿sku,name,barcode,unit,category_code,storage_type,min_stock
+AUDIT-CSV,Imported,,PCS,,,2.00
+AUDIT-P,Audit product,AUDIT-BAR,AUDIT-U,AUDIT-CAT,AUDIT-ST,3.00
+FG-BOX-001,กล่องสินค้าสำเร็จรูป,885000000003,BOX,FG,NORMAL,10.00
+RM-BOLT-001,Bolt M8,885000000002,PCS,RAW,NORMAL,100.00
+RM-STEEL-001,เหล็กแผ่น 2.0 mm,885000000001,PCS,RAW,NORMAL,20.00
+SUP-P,Supervisor product,,PCS,,,0.00
+UI-P,UI Product,UI-BAR,PCS,RAW,NORMAL,1.00

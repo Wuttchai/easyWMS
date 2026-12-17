@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>คู่มือติดตั้งและดูแลระบบ · EasyWMS</title><style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f7;color:#192e42;font:16px/1.65 Tahoma,Arial,sans-serif}
+main{max-width:1120px;background:white;margin:20px auto;padding:clamp(18px,5vw,56px);box-shadow:0 4px 30px #1942660c}
+nav{position:sticky;top:0;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:10px 4%;background:#102f4b;color:#fff;font-size:13px}
+button{background:#d6fff6;color:#054f51;cursor:pointer;border:0;border-radius:6px;padding:9px 14px;font:inherit;font-weight:bold}
+header{color:#0c716b;font-weight:bold;border-bottom:3px solid #139688;padding-bottom:14px}h1{margin:20px 0 0;font-size:29px}
+h2{color:#134c74;font-size:20px;margin:26px 0 8px;break-after:avoid}small{color:#50697f}table{border-collapse:collapse;width:100%;font-size:14px;margin:14px 0}
+th,td{padding:9px;text-align:left;border:1px solid #c4d5df;vertical-align:top;overflow-wrap:anywhere}th{background:#e4f2f8;color:#103951}
+td:first-child{font-weight:bold;min-width:68px}tr{break-inside:avoid}aside{background:#f2f9f8;border-left:4px solid #139688;padding:14px 18px}
+.field{background:#fff6d7;display:inline-block;padding:3px 6px;min-width:88px;min-height:28px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;border-bottom:1px dashed #b5821a}
+.field:focus{outline:2px solid #0e9288}footer{margin-top:36px;border-top:1px solid #ccd9e3;padding-top:12px;font-size:12px;color:#51677e}
+@page{size:A4 portrait;margin:13mm}
+@media print{nav{display:none}body,main{margin:0;padding:0;box-shadow:none;background:white;font-size:11pt}table{font-size:9pt}td,th{padding:6px}.field{background:transparent;min-width:60px}h1{font-size:20pt}h2{font-size:14pt}thead{display:table-header-group}}
+</style></head><body><nav><button onclick="window.print()">พิมพ์ / บันทึก PDF</button>
+</nav>
+<main><header>EasyWMS &nbsp; / &nbsp; BUSINESS &nbsp; · &nbsp; 1.0 RC2</header><h1>คู่มือติดตั้งและดูแลระบบ</h1><small>Windows x64 · PostgreSQL 16 · หนึ่งฐานข้อมูลต่อบริษัท</small>
+<h2>1. เตรียมสภาพแวดล้อม</h2>
+<p>ใช้บัญชีบริการ Windows เฉพาะ ติดตั้ง PostgreSQL 16 และเครื่องมือ psql, pg_dump, pg_restore, createdb ให้เรียกจาก PATH ได้ สร้างฐานเปล่าแยกจากระบบจริงสำหรับทดสอบ ให้บัญชี DB ของแอปสร้างตาราง ดัชนี ฟังก์ชันและ Trigger ใน schema ของตนได้ ไม่ใช้บัญชีผู้ดูแลฐานส่วนกลาง จัดเตรียมพื้นที่สำรองคนละที่กับข้อมูลหลัก</p>
+<p>1. ตรวจ SHA-256 ของ ZIP ด้วย Get-FileHash เทียบกับไฟล์ .sha256 ที่ส่งมอบ แตก ZIP ลงโฟลเดอร์ใหม่ ตรวจว่ามี easywms.exe, create-admin.exe, web, scripts, docs และ .env.production.example<br>2. เปิด Windows PowerShell จากโฟลเดอร์นั้น คัดลอก .env.production.example เป็น .env.production กำหนดสิทธิ์อ่านเฉพาะบัญชีที่ใช้รันระบบและผู้ดูแลที่ได้รับอนุญาต เก็บข้อมูลลับนอกระบบควบคุมเวอร์ชัน<br>3. ระบุ APP_ENV=production, SEED_DEMO=false, APP_HOST=127.0.0.1, APP_PORT=8080 กรอก DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD และ JWT_SECRET สุ่มอย่างน้อย 32 ตัวอักษร ฐานระยะไกลใช้ DB_SSLMODE=verify-full พร้อม trusted root และชื่อโฮสต์ที่ตรงใบรับรอง</p>
+<h2>2. สร้างผู้ดูแลครั้งแรก</h2>
+<p>เรียกคำสั่งทีละขั้นใน PowerShell บนเครื่องติดตั้ง ฐานต้องไม่มีบัญชีอยู่ก่อน หากคำสั่งแจ้งข้อผิดพลาดให้หยุดแก้ไขก่อนเปิดบริการ</p>
+<p><code>. ./scripts/Load-Env.ps1 .env.production<br>$env:ADMIN_USERNAME = 'warehouse-admin'<br>$cred = Get-Credential -UserName $env:ADMIN_USERNAME -Message 'First administrator'<br>try {<br>&nbsp; $env:ADMIN_PASSWORD = $cred.GetNetworkCredential().Password<br>&nbsp; ./create-admin.exe<br>&nbsp; if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }<br>} finally { Remove-Item Env:ADMIN_PASSWORD -ErrorAction SilentlyContinue; $cred = $null }<br>./easywms.exe</code></p>
+<p>เลือกบัญชีและรหัสผ่านใหม่ 12–72 ไบต์ที่ไม่ใช่รหัสตัวอย่าง ครั้งต่อไปใช้เฉพาะคำสั่งโหลด environment และเปิด easywms.exe ตั้ง service manager ให้กำหนด working directory เป็นโฟลเดอร์ที่มี web พร้อม environment เดียวกันและ restart เมื่อโปรแกรมหยุดผิดปกติ เก็บ stdout และ stderr แยกตามวัน</p>
+<h2>3. ตรวจระบบก่อนเปิดใช้งาน</h2>
+<table><thead><tr><th>รายการ</th><th>วิธีตรวจ</th><th>เมื่อไม่ผ่าน</th></tr></thead><tbody><tr><td>โปรแกรม</td><td>Invoke-RestMethod http://127.0.0.1:8080/healthz ควรได้สถานะ ok</td><td>ตรวจ APP_PORT สิทธิ์ไฟล์ และ log เริ่มระบบ</td></tr><tr><td>ฐานข้อมูล</td><td>Invoke-RestMethod http://127.0.0.1:8080/readyz ควรได้ ready</td><td>ตรวจบริการ DB เครือข่าย สิทธิ์ migration และใบรับรอง ห้ามเปิดรับรายการจนพร้อม</td></tr><tr><td>เว็บ</td><td>ตั้ง reverse proxy พร้อม HTTPS ส่งต่อไปยัง loopback ทดสอบ Login เมนู การออกจากระบบ และกล้อง</td><td>ตรวจใบรับรอง static assets และการจำกัดจำนวนครั้งล็อกอินที่ proxy โดยเฉพาะเมื่อใช้หลายคน</td></tr><tr><td>สิทธิ์</td><td>ใช้บัญชีทดสอบทั้งสามบทบาท ปิดเมนูแล้วทดสอบการเข้าและคำสั่งอีกครั้ง</td><td>ตรวจสิทธิ์ใน User / Employee และเข้าสู่ระบบใหม่ เมนูใช้งานบางตัวอ่านข้อมูลร่วมสำหรับตัวเลือกสินค้าและยอดคงเหลือ</td></tr><tr><td>ตรวจสอบย้อนหลัง</td><td>แก้ชื่อสินค้าตัวอย่างและตรวจค่าก่อนหลัง</td><td>ตรวจสิทธิ์สร้าง Trigger และ migration มีผลเฉพาะรายการผ่าน API หลังอัปเกรด</td></tr></tbody></table>
+<h2>4. สำรองและกู้คืน</h2>
+<p>กำหนด PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSFILE แบบถาวรในบัญชีบริการ ตรวจสิทธิ์ไฟล์รหัสผ่าน เปิด Windows PowerShell ใหม่ ทดสอบเส้นทางสำรองที่อยู่ในเครื่องและไม่อยู่ใน web ใช้คำสั่งลงทะเบียนเพียงครั้งเดียวในเครื่องเป้าหมายหลังได้รับอนุญาต</p>
+<p><code>./scripts/Register-Backup.ps1 -Directory 'D:\EasyWMS-Backups' -At '02:00'<br>Get-ScheduledTaskInfo -TaskName 'EasyWMS-Daily-Backup'</code></p>
+<p>งานจะทดลองสำรองก่อนตั้งตาราง ตรวจผลหลังรอบแรกและทุกวัน เก็บ .dump พร้อม .sha256 ส่งสำเนาเข้ารหัสไปนอกเครื่องตามนโยบายที่ตกลง ตรวจพื้นที่และอายุจัดเก็บแยกต่างหาก สคริปต์ไม่หมุนเวียนหรือลบไฟล์เก่าเอง</p>
+<p>ทดลองบนฐานแยกว่างเปล่าที่ขึ้นต้นด้วย easywms_restore_ เลือกไฟล์จริงแทนชื่อ sample.dump ตรวจว่าชื่อเป้าหมายไม่ใช่ฐานใช้งานก่อนทำงานทุกครั้ง</p>
+<p><code>createdb --no-password easywms_restore_trial<br>./scripts/Restore-Test.ps1 -Archive 'D:\EasyWMS-Backups\sample.dump' -TargetDatabase easywms_restore_trial</code></p>
+<p>เปิดแอปอีกชุดด้วยพอร์ตแยกและ DB_NAME ของฐานทดลอง ตรวจจำนวนสินค้า ยอดราย Location และ Lot ใบล่าสุด ผู้ใช้และประวัติ ตรวจวันเวลาของข้อมูลล่าสุดเทียบ RPO และเวลาที่ใช้จริงเทียบ RTO เก็บหลักฐานในแบบทดสอบคลัง ห้ามสลับฐานจริงโดยไม่ได้รับอนุมัติ</p>
+<h2>5. ปฏิทินดูแลระบบ</h2>
+<table><thead><tr><th>รอบ</th><th>งานผู้ดูแล</th></tr></thead><tbody><tr><td>ทุกวัน</td><td>ตรวจผลสำรอง ความพร้อม DB และบริการ พื้นที่ดิสก์ คำขอค้างและรายการผิดปกติ</td></tr><tr><td>ทุกสัปดาห์</td><td>ตรวจ log ล้มเหลวและสำเนานอกเครื่อง ทบทวนบัญชีที่ควรระงับ</td></tr><tr><td>ทุกเดือนหรือรอบที่ตกลง</td><td>ซ้อมกู้คืน ตรวจสิทธิ์ เทียบยอด ตรวจใบรับรอง และทบทวนเวลาตอบสนองกับผู้ประสานงาน</td></tr><tr><td>เมื่ออัปเกรด</td><td>จดรุ่นและ checksum หยุดงานและ instance เดิม สำรองและซ้อม migration บนสำเนาก่อน สลับโฟลเดอร์โปรแกรมและ web พร้อมกัน ตรวจ health, ready, UAT และประวัติ</td></tr></tbody></table>
+<aside>การย้อนรุ่นต้องใช้โปรแกรมและฐานจากช่วงเดียวกัน หากมีรายการใหม่หลังจุดสำรอง ให้หยุดรับข้อมูล เก็บฐานล่าสุดแยกไว้และกระทบยอดกับหัวหน้าคลังก่อนเปิดใช้งานอีกครั้ง ให้ผู้มีอำนาจลงชื่อรับรองการกู้คืน</aside>
+<footer>EasyWMS · 1.0 RC2 &nbsp; / &nbsp; คู่มือติดตั้งและดูแลระบบ</footer></main>
+<script>
+function saveCopy(){
+ const copy=document.documentElement.cloneNode(true);
+ copy.querySelectorAll('.field').forEach(el=>el.textContent=el.innerText||el.textContent);
+ const url=URL.createObjectURL(new Blob(['<!doctype html>',copy.outerHTML],{type:'text/html;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='02-OPERATIONS-'+Date.now()+'.html';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)
+}
+</script></body></html>

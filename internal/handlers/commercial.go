@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 )
 
 func demoPassword(s string) bool {
-	return s == "admin123" || s == "operator123" || s == "supervisor123"
+	return s == "admin" || s == "admin123" || s == "operator123" || s == "supervisor123"
 }
 
 // Only descriptive fields are editable. Codes and links remain stable in historical documents.
@@ -27,6 +28,7 @@ func (h Handler) EditMaster(c *gin.Context) {
 	var data struct {
 		Name, Phone, Address, Email, Role string
 		Active                            *bool
+		Menus                             []string
 	}
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil || c.ShouldBindJSON(&data) != nil || strings.TrimSpace(data.Name) == "" {
@@ -81,7 +83,21 @@ func (h Handler) EditMaster(c *gin.Context) {
 			c.JSON(404, gin.H{"error": "ไม่พบผู้ใช้"})
 			return
 		}
-		if data.Role != account.Role || *data.Active != account.Active {
+		changedMenus := false
+		if data.Menus != nil && data.Role != "ADMIN" {
+			if !validMenus(data.Menus) {
+				c.JSON(400, gin.H{"error": "เลือกเมนูที่ถูกต้องอย่างน้อยหนึ่งรายการ"})
+				return
+			}
+			changedMenus = !slices.Equal(data.Menus, account.Menus)
+			if changedMenus {
+				b, _ := json.Marshal(data.Menus)
+				fields["menus"] = string(b)
+			}
+		} else if data.Role == "ADMIN" || data.Role != account.Role {
+			fields["menus"] = nil
+		}
+		if data.Role != account.Role || *data.Active != account.Active || changedMenus {
 			if id == caller.ID || protectLastAdmin(h.DB, account) != nil {
 				c.JSON(400, gin.H{"error": "ไม่สามารถเปลี่ยนสิทธิ์ของตัวเองหรือผู้ดูแลคนสุดท้ายได้"})
 				return
@@ -102,8 +118,26 @@ func (h Handler) EditMaster(c *gin.Context) {
 	c.JSON(200, fields)
 }
 
-func audit(tx *gorm.DB, c *gin.Context, action, target, details string) error {
-	return tx.Create(&models.AuditEntry{Actor: user(c), ActorID: c.GetString("user_id"), Action: action, Target: target, Details: details}).Error
+func startAudit(tx *gorm.DB, c *gin.Context, action string) (*models.AuditEntry, error) {
+	entry := &models.AuditEntry{Actor: user(c), ActorID: c.GetString("user_id"), Action: action, Target: c.Request.URL.Path}
+	if err := tx.Create(entry).Error; err != nil {
+		return nil, err
+	}
+	return entry, tx.Exec("SELECT set_config('easywms.audit_id',?,true)", strconv.FormatInt(entry.ID, 10)).Error
+}
+
+func (h Handler) AuditChanges(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(400, gin.H{"error": "invalid id"})
+		return
+	}
+	var changes []models.AuditChange
+	if err := h.DB.Where("entry_id=?", id).Order("id").Offset(historyOffset(c)).Limit(100).Find(&changes).Error; err != nil {
+		c.JSON(500, gin.H{"error": "โหลดรายละเอียดไม่ได้"})
+		return
+	}
+	c.JSON(200, changes)
 }
 
 // Commit the audit record together with the change. Never log request bodies.
@@ -118,6 +152,10 @@ func (h Handler) Audited(fn func(Handler, *gin.Context)) gin.HandlerFunc {
 		}
 		rejected := errors.New("rejected")
 		err := h.DB.Transaction(func(tx *gorm.DB) error {
+			entry, err := startAudit(tx, c, c.Request.Method)
+			if err != nil {
+				return err
+			}
 			scoped := h
 			scoped.DB = tx
 			fn(scoped, inner)
@@ -130,7 +168,7 @@ func (h Handler) Audited(fn func(Handler, *gin.Context)) gin.HandlerFunc {
 				delete(result, key)
 			}
 			details, _ := json.Marshal(result)
-			return audit(tx, c, c.Request.Method, c.Request.URL.Path, string(details))
+			return tx.Model(entry).Update("details", string(details)).Error
 		})
 		if err != nil && !errors.Is(err, rejected) {
 			c.JSON(500, gin.H{"error": "บันทึกไม่สำเร็จ ระบบยกเลิกการเปลี่ยนแปลงแล้ว"})

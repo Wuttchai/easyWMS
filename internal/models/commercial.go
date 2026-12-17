@@ -22,3 +22,12 @@ type AuditEntry struct {
 	Target    string    `json:"target"`
 	Details   string    `json:"details"`
 }
+
+type AuditChange struct {
+	ID        int64   `gorm:"primaryKey" json:"id"`
+	EntryID   int64   `gorm:"index" json:"entry_id"`
+	Resource  string  `json:"resource"`
+	Operation string  `json:"operation"`
+	OldData   *string `gorm:"type:jsonb" json:"before"`
+	NewData   *string `gorm:"type:jsonb" json:"after"`
+}

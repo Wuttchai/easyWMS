@@ -31,8 +31,11 @@ func Register(r *gin.Engine, h handlers.Handler) {
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	r.GET("/readyz", ready(h))
 
-	api := r.Group("/api", h.Auth())
+	api := r.Group("/api", h.Auth(), h.MenuAccess())
 	{
+		api.GET("/access", h.Access)
+		api.GET("/reports/overview", h.Overview)
+		api.GET("/audit/:id/changes", handlers.RequireRoles("ADMIN"), h.AuditChanges)
 		api.GET("/dashboard", h.Dashboard)
 		api.PUT("/master/:resource/:id", handlers.RequireRoles("ADMIN", "SUPERVISOR"), h.Audited(handlers.Handler.EditMaster))
 		api.GET("/company", h.Company)
@@ -95,6 +98,8 @@ func Register(r *gin.Engine, h handlers.Handler) {
 	r.StaticFile("/js/inventory.js", "./web/js/inventory.js")
 	r.StaticFile("/js/master.js", "./web/js/master.js")
 	r.StaticFile("/js/commercial.js", "./web/js/commercial.js")
+	r.StaticFile("/js/business.js", "./web/js/business.js")
+	r.StaticFile("/js/documents.js", "./web/js/documents.js")
 	r.StaticFile("/js/transactions.js", "./web/js/transactions.js")
 	r.StaticFile("/js/scanner.js", "./web/js/scanner.js")
 	r.NoRoute(func(c *gin.Context) {

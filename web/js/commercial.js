@@ -1,7 +1,7 @@
 // Shared history controls search the full database, independent of the visible page.
 const historyControls = new Map();
 async function historyData(id, path) {
-  const limit = id === 'stockCountTable' ? 100 : id === 'adjustmentTable' ? 200 : 300;
+  const limit = id === 'movementsTable' ? 300 : 100;
   let state = historyControls.get(id);
   if (!state) {
     const controls = document.createElement('form');
@@ -11,26 +11,48 @@ async function historyData(id, path) {
     const reload = {stockCountTable: loadStockCounts, adjustmentTable: loadAdjustments, transferTable: loadTransferHistory,
       issueTable: loadIssueHistory, receiveTable: loadReceiveHistory, movementsTable:loadMovements}[id];
     const [field,,,prev,next] = controls.elements;
-    state = {offset:0, query:'', prev, next, label:controls.querySelector('small'), sequence:0};
+    field.insertAdjacentHTML('afterend','<label>ตั้งแต่<input type="date"></label><label>ถึง<input type="date"></label>');
+    const [from,to] = controls.querySelectorAll('[type=date]');
+    from.onchange = () => to.min = from.value;
+    controls.insertAdjacentHTML('beforeend','<button type="button" class="ghost">ส่งออก Excel</button>');
+    const download = controls.lastElementChild;
+    download.title = 'ส่งออกทุกชุดตามคำค้นและช่วงวันที่ที่ค้นหาแล้ว';
+    download.onclick = async () => {
+      download.disabled=true;
+      try {
+        const blob = await api(path+(path.includes('?')?'&':'?')+new URLSearchParams({...state.filter, export:'xlsx'}));
+        const link=document.createElement('a');
+        link.href=URL.createObjectURL(blob);
+        link.download=id.replace('Table','')+'-'+new Date().toISOString().slice(0,10)+'.xlsx';
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+      } catch(e) {documentNotice(e.message,true);}
+      finally {download.disabled=false;}
+    };
+    state = {offset:0, filter:{}, prev, next, label:controls.querySelector('small'), sequence:0};
     historyControls.set(id,state);
     function run(offset) {
       state.offset = offset;
       tableSearchStates.delete(id + ':');
       reload();
     }
-    controls.onsubmit = event => {event.preventDefault(); state.query = field.value.trim(); run(0);};
-    controls.onreset = () => {state.query = '';run(0);};
+    controls.onsubmit = event => {event.preventDefault(); state.filter={q:field.value.trim(),from:from.value,to:to.value}; run(0);};
+    controls.onreset = () => {state.filter={};to.min='';run(0);};
     prev.onclick = () => run(Math.max(0,state.offset-limit));
     next.onclick = () => run(state.offset+limit);
   }
   const sequence = ++state.sequence;
   state.prev.disabled = state.next.disabled = true;
-  const url = path + (path.includes('?') ? '&' : '?') + new URLSearchParams({offset:state.offset,q:state.query});
+  const url = path + (path.includes('?') ? '&' : '?') + new URLSearchParams({offset:state.offset,limit:limit+1,...state.filter});
   try {
     const rows = await api(url) || [];
     if (state.sequence === sequence) {
-      state.next.disabled = rows.length < limit;
+      const key = x => id==='movementsTable' ? x.id : x.history_key || x.document_no || x.document_id || x.receipt_id || x.id;
+      const keys = [...new Set(rows.map(key))];
+      const visible=new Set(keys.slice(0,limit));
+      state.next.disabled = keys.length <= limit;
       state.label.textContent = 'ชุดที่ ' + (state.offset / limit + 1);
+      return rows.filter(x=>visible.has(key(x)));
     }
     return rows;
   } finally {
@@ -68,7 +90,8 @@ function openTools() {
     ['สินค้าใกล้หมดอายุและหมดอายุ', () => stockAlerts(true)], ['เปลี่ยนรหัสผ่าน', () => passwordDialog()]];
   if (me.role === 'ADMIN') options.push(['ตั้งค่าบริษัทและเลขเอกสาร', companyDialog],['ประวัติการทำรายการ',auditDialog]);
   const dialog = toolDialog('เครื่องมือ · EasyWMS 1.0', '<div class="tool-menu"></div>');
-  for (const [label,run] of options) {
+  for (const [index,[label,run]] of options.entries()) {
+    if(index<3 && !hasMenu(['movements','inventory','lots'][index])) continue;
     const button = document.createElement('button');
     button.className = 'ghost';
     button.textContent = label;
@@ -101,9 +124,13 @@ function editMasterRecord(row) {
   const access = account ? `<label>สิทธิ์<select name="role">${['ADMIN','SUPERVISOR','WAREHOUSE'].map(role=>`<option ${row.role===role?'selected':''}>${role}</option>`).join('')}</select></label>
     <label><input type="checkbox" name="active" ${row.active?'checked':''}> เปิดใช้งาน</label>` : '';
   const dialog = toolDialog('แก้ไข '+row.code, '<form>'+fields+access+'<button type="submit">บันทึก</button></form>');
+  if (account) menuSettings(dialog.querySelector('form'),row);
   submitTool(dialog, async data => {
     const body = Object.fromEntries(data);
-    if (account) body.active=data.has('active');
+    if (account) {
+      body.active=data.has('active');
+      if (body.role !== 'ADMIN') body.menus=data.getAll('menus');
+    }
     await api('/api/master/'+def.url+'/'+encodeURIComponent(row.id),{method:'PUT',body:JSON.stringify(body)});
     await loadMaster(masterPage);
   });
@@ -112,7 +139,7 @@ function editMasterRecord(row) {
 function editProduct(product) {
   const fields = masterDefs.products.fields.map(([key,label,type]) =>
     `<label>${esc(label)}<input name="${key}" value="${esc(product[key])}" type="${type || 'text'}"
-      ${key==='sku'?'readonly':''} ${['name','unit'].includes(key)?'required':''} ${type==='number'?'min="0" step="any" required':''}></label>`).join('');
+      ${key==='sku'?'readonly':''} ${['name','unit'].includes(key)?'required':''} ${type==='number'?'min="0" step="1" inputmode="numeric" required':''}></label>`).join('');
   const d = toolDialog('แก้ไขสินค้า', '<form>'+fields+'<button type="submit">บันทึก</button></form>');
   submitTool(d, async data => {
     const body = Object.fromEntries(data);
@@ -161,6 +188,18 @@ async function auditDialog() {
       rows.push(...page);
       dialog.querySelector('.results').innerHTML = plainTable(['วันที่','ผู้ใช้','รายการ','เส้นทาง','ข้อมูล'],rows.map(x =>
         [dateFmt(x.created_at),x.actor,x.action,x.target,x.details]));
+      dialog.querySelectorAll('tbody tr').forEach((tr,i)=>{
+        if (!rows[i]) return;
+        const btn=document.createElement('button');
+        btn.className='mini';
+        btn.textContent='ก่อน / หลัง';
+        btn.onclick=()=>showAuditChanges(rows[i]);
+        const summary=document.createElement('details');
+        const label=document.createElement('summary');
+        label.textContent='ข้อมูลรายการ';
+        summary.append(label,document.createTextNode(rows[i].details));
+        tr.lastElementChild.replaceChildren(btn,summary);
+      });
       more.hidden = page.length < 100;
     } catch(e) {dialog.querySelector('[role=status]').textContent=e.message;}
     finally {more.disabled=false;}
@@ -224,7 +263,7 @@ async function stockAlerts(expiry) {
 function renderMovementDocuments(id, rows, page, pageSize, onPage, title, reload) {
   const grouped = new Map();
   for(const row of rows) {
-    const key=row.document_id || row.id;
+    const key=row.history_key || row.document_id || row.id;
     if(!grouped.has(key)) grouped.set(key,[]);
     grouped.get(key).push(row);
   }
@@ -236,7 +275,7 @@ function renderMovementDocuments(id, rows, page, pageSize, onPage, title, reload
     const destination=transfer ? [...new Set(lines.map(x=>x.note?.replace(/^To /,'')||'-'))].join(', ') : h.customer_name || h.issue_purpose || '-';
     return `<tr><td data-search-date="${dateSearchValue(h.created_at)}">${dateFmt(h.created_at)}</td><td>${esc(h.reference||'-')}</td>
       <td>${esc(destination)}</td><td>${lines.length}<span hidden> ${esc(keywords)}</span></td>
-      <td>${esc(h.created_by)}</td><td>${h.reversed_by?'กลับรายการแล้ว':'บันทึกแล้ว'}</td>
+      <td>${esc(h.created_by)}</td><td>${badge(h.reversed_by?'REVERSED':'SAVED')}</td>
       <td><button class="ghost" data-doc="${i}">ดูรายละเอียด</button></td></tr>`;
   });
   renderSearchTable(id,table(['วันที่','เอกสาร',transfer?'ปลายทาง':'ผู้รับ / ประเภท','รายการสินค้า','ผู้ทำรายการ','สถานะ','ดำเนินการ'],markup),{page,pageSize,onPage});
@@ -244,23 +283,36 @@ function renderMovementDocuments(id, rows, page, pageSize, onPage, title, reload
     const button=event.target.closest('button[data-doc]');
     if(!button)return;
     const lines=docs[button.dataset.doc];
-    const dialog=toolDialog(title,documentBody(lines)+'<div class="doc-actions"></div>',true);
-    documentActions(dialog.querySelector('.doc-actions'),title,lines,()=>{dialog.close();reload();});
+    const page = transfer ? 'transfer' : 'issue';
+    const subtitle = $('pageSub').textContent;
+    $(page+'DetailBody').innerHTML = documentBody(lines);
+    documentActions(page+'DocActions', title, lines, reload);
+    $(page+'History').classList.add('hidden');
+    $(page+'Detail').classList.remove('hidden');
+    $('pageSub').textContent = 'รายละเอียด' + title;
+    const back = $(page+'DetailBack');
+    back.onclick = () => {
+      $(page+'Detail').classList.add('hidden');
+      $(page+'History').classList.remove('hidden');
+      $('pageSub').textContent = subtitle;
+      button.focus();
+    };
+    back.focus();
   };
 }
 
 function documentBody(lines) {
   const h=lines[0];
-  const count=!!h.document_no,transfer=h.type==='TRANSFER_OUT',receipt=h.type==='IN';
-  const meta=[['เอกสาร',h.document_no||h.reference||'-'],['วันที่',dateFmt(h.created_at)],['ผู้ทำรายการ',h.created_by],
+  const adjustment=!!h.direction, count=!!h.document_no&&!adjustment,transfer=h.type==='TRANSFER_OUT',receipt=h.type==='IN';
+  const meta=[['เอกสาร',h.document_no||h.reference||'-'],['วันที่',dateFmt(h.created_at)],['ผู้ทำรายการ',h.created_by||h.requested_by],
     ['เหตุผล',h.reason_code],['ผู้ขาย',h.supplier_name||h.supplier_code],['ลูกค้า',h.customer_name||h.customer_code],
     ['ประเภท',h.issue_purpose],['หมายเหตุ',transfer?'':h.note],['กลับรายการแล้ว',h.reversed_by]];
   const header=meta.filter(([,v])=>v).map(([k,v])=>`<div><small>${k}</small> ${esc(v)}</div>`).join('');
-  const extra=count?['ยอดระบบ','นับจริง','ผลต่าง','สถานะ']:receipt?['รับจริง','เข้าสต็อก','ผลิต','หมดอายุ']:transfer?['ปลายทาง','จำนวน']:['จำนวน'];
+  const extra=adjustment?['ประเภท','จำนวน','สถานะ']:count?['ยอดระบบ','นับจริง','ผลต่าง','สถานะ']:receipt?['รับจริง','เข้าสต็อก','ผลิต','หมดอายุ']:transfer?['ปลายทาง','จำนวน']:['จำนวน'];
   const body=lines.map((x,i)=>{
     const unit=x.unit||x.base_unit||x.product?.unit||'';
     const qty=countNumber(x.qty)+' '+unit;
-    const values=count?[countNumber(x.system_qty),countNumber(x.counted_qty),countNumber(x.difference),x.status]:
+    const values=adjustment?[statusText(x.direction),qty,statusText(x.status)]:count?[countNumber(x.system_qty),countNumber(x.counted_qty),countNumber(x.difference),statusText(x.status)]:
       receipt?[countNumber(x.receive_qty??x.qty)+' '+(x.receive_unit||unit),qty,dFmt(x.mfg_date),dFmt(x.exp_date)]:
       transfer?[x.note?.replace(/^To /,''),qty]:[qty];
     return [i+1,x.product?.sku,x.product?.name,x.location?.code,x.lot_no||'-',unit,...values];
@@ -275,6 +327,9 @@ function documentActions(target,title,lines,reload) {
   print.textContent='พิมพ์ / บันทึก PDF';
   print.onclick=()=>printDocument(title,lines);
   el.append(print);
+  const facts=el.nextElementSibling?.matches('.document-facts') ? el.nextElementSibling : null;
+  if(facts) facts.remove();
+  el.insertAdjacentHTML('afterend',documentFacts(lines));
   if(h.reversed_by) el.append('กลับรายการแล้ว · '+h.reversed_by);
   else if(h.document_id && reload && ['ADMIN','SUPERVISOR'].includes(me?.role)) {
     const reverse=document.createElement('button');
@@ -286,10 +341,10 @@ function documentActions(target,title,lines,reload) {
       reverse.disabled=true;
       try{
         const result=await api('/api/documents/'+encodeURIComponent(h.document_id)+'/reverse',{method:'POST',body:JSON.stringify({reason})});
-        alert('กลับรายการแล้ว '+result.reference);
+        documentNotice('กลับรายการแล้ว '+result.reference);
         loadDashboard();
         reload();
-      }catch(e){alert(e.message);reverse.disabled=false;}
+      }catch(e){documentNotice(e.message,true);reverse.disabled=false;}
     };
     el.append(reverse);
   }
@@ -297,7 +352,7 @@ function documentActions(target,title,lines,reload) {
 
 async function printDocument(title,lines) {
   const w=window.open('','_blank');
-  if(!w)return alert('กรุณาอนุญาตให้เปิดหน้าต่างพิมพ์');
+  if(!w)return documentNotice('กรุณาอนุญาตให้เปิดหน้าต่างพิมพ์',true);
   try {
     const co=await api('/api/company');
     w.document.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${esc(title)} · ${esc(lines[0].document_no||lines[0].reference)}</title>
@@ -306,9 +361,9 @@ async function printDocument(title,lines) {
     table{width:100%;border-collapse:collapse;font-size:12px}td,th{border:1px solid #abc;padding:7px;overflow-wrap:anywhere}tr{break-inside:avoid}
     footer{margin:60px 0;text-align:center;break-inside:avoid}</style></head><body>
     ${co.logo?'<img alt="logo" src="'+esc(co.logo)+'">':''}<h2>${esc(co.name)}</h2><p>${esc(co.address)}</p><h1>${esc(title)}</h1>
-    ${documentBody(lines)}<footer>ผู้จัดทำ __________________________ &nbsp; &nbsp; ผู้ตรวจสอบ __________________________</footer></body></html>`);
+    ${documentBody(lines)}${documentFacts(lines)}<footer>ผู้จัดทำ __________________________ &nbsp; &nbsp; ผู้ตรวจสอบ __________________________</footer></body></html>`);
     w.document.close();
     await Promise.all(Array.from(w.document.images,img=>img.decode()));
     w.print();
-  }catch(e){w.close();alert(e.message);}
+  }catch(e){w.close();documentNotice(e.message,true);}
 }
